@@ -268,6 +268,7 @@ class OracleSchemaBuilderTest extends TestCase
         $grammar = new OracleGrammar();
         $processor = new OracleProcessor();
 
+        $connection->shouldReceive('getDriverName')->andReturn('oracle');
         $connection->shouldReceive('getSchemaGrammar')->andReturn($grammar);
         $connection->shouldReceive('getPostProcessor')->andReturn($processor);
         $connection->shouldReceive('getTablePrefix')->andReturn($config['prefix'] ?? '');

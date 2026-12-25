@@ -2,7 +2,7 @@
 
 namespace HyperfTest\Database\Oracle\Tests\Database;
 
-use App\Model\Model;
+use Hyperf\Database\Model\Model;
 use BadMethodCallException;
 use Hyperf\Context\ApplicationContext;
 use Hyperf\Context\Context;

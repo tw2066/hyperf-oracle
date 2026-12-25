@@ -34,7 +34,10 @@ class OracleSchemaGrammarTest extends TestCase
 
     protected function getConnection()
     {
-        return m::mock(Connection::class);
+        $connection = m::mock(Connection::class);
+        $connection->shouldReceive('getDriverName')->andReturn('oracle');
+
+        return $connection;
     }
 
     public function getGrammar()
