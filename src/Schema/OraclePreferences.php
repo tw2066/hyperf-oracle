@@ -6,63 +6,42 @@ namespace Hyperf\Database\Oracle\Schema;
 
 use Hyperf\Database\Connection;
 use Hyperf\Database\Schema\Blueprint;
+use Throwable;
 
 /**
  * @see https://docs.oracle.com/en/database/oracle/oracle-database/19/ccref/CTX_DDL-package.html#GUID-0F7C39E8-E44A-421C-B40D-3B3578B507E9
  */
 class OraclePreferences
 {
-    /**
-     * @var \Illuminate\Database\Connection
-     */
-    protected $connection;
+    protected Connection $connection;
 
-    /**
-     * @var array $columns
-     */
     protected array $columns = [];
 
-    /**
-     * @var array $preferenceName
-     */
     protected array $preferenceName = [];
 
-    /**
-     * Constructor method
-     *
-     * @return void
-     */
     public function __construct(Connection $connection)
     {
         $this->connection = $connection;
     }
 
     /**
-     * Create a preferences values to use in index fullText
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     *
-     * @return void
+     * Create preferences values to use in index fullText.
      */
     public function createPreferences(Blueprint $blueprint): void
     {
         $this->setPreferenceFullText($blueprint);
-    
+
         $sql = $this->generateSqlCreatePreferences();
-    
+
         if (! empty($sql)) {
             $this->connection->statement(
-                "BEGIN $sql END;"
+                "BEGIN {$sql} END;"
             );
         }
     }
 
     /**
-     * Set columns and preference name to class attributes
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     *
-     * @return void
+     * Set columns and preference name to class attributes.
      */
     public function setPreferenceFullText(Blueprint $blueprint): void
     {
@@ -78,11 +57,7 @@ class OraclePreferences
     }
 
     /**
-     * Drop preferences by specified table
-     *
-     * @param string $table
-     *
-     * @return void
+     * Drop preferences by specified table.
      */
     public function dropPreferencesByTable(string $table): void
     {
@@ -97,15 +72,19 @@ class OraclePreferences
                 END LOOP;
             END;";
 
-        $this->connection->statement($sqlDropPreferencesByTable, [
-            strtoupper($table)
-        ]);
+        try {
+            $this->connection->statement($sqlDropPreferencesByTable, [
+                strtoupper($table),
+            ]);
+        } catch (Throwable $e) {
+            if (! $this->isMissingCtxViewError($e)) {
+                throw $e;
+            }
+        }
     }
 
     /**
-     * Drop all user preferences
-     *
-     * @return void
+     * Drop all user preferences.
      */
     public function dropAllPreferences(): void
     {
@@ -116,16 +95,27 @@ class OraclePreferences
                 END LOOP;
             END;";
 
-        $this->connection->statement($sqlDropAllPreferences);
+        try {
+            $this->connection->statement($sqlDropAllPreferences);
+        } catch (Throwable $e) {
+            if (! $this->isMissingCtxViewError($e)) {
+                throw $e;
+            }
+        }
     }
 
     /**
-     * Generate script sql to create preferences
-     *
-     * @param ?string $objectNameOracle
-     * @param ?string $attributeNameOracle
-     *
-     * @return string
+     * Determine whether the error is caused by Oracle Text (CTXSYS) not being installed or granted.
+     */
+    protected function isMissingCtxViewError(Throwable $e): bool
+    {
+        $message = $e->getMessage();
+
+        return str_contains($message, 'ORA-00942') || str_contains($message, 'ORA-06550');
+    }
+
+    /**
+     * Generate script sql to create preferences.
      */
     protected function generateSqlCreatePreferences(
         ?string $objectNameOracle = 'MULTI_COLUMN_DATASTORE',
@@ -145,11 +135,7 @@ class OraclePreferences
     }
 
     /**
-     * Format with "implode" function columns to use in preferences
-     *
-     * @param array $columns
-     *
-     * @return string
+     * Format with "implode" function columns to use in preferences.
      */
     protected function formatMultipleCtxColumns(array $columns): string
     {

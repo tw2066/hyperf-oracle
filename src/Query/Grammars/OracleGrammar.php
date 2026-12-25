@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Hyperf\Database\Oracle\Query\Grammars;
 
+use Hyperf\Database\Connection;
 use Hyperf\Database\Query\Builder;
 use Hyperf\Database\Query\Expression;
 use Hyperf\Database\Query\Grammars\Grammar;
@@ -15,44 +16,28 @@ class OracleGrammar extends Grammar
 {
     /**
      * The keyword identifier wrapper format.
-     *
-     * @var string
      */
-    protected $wrapper = '%s';
+    protected string $wrapper = '%s';
 
-    /**
-     * @var string
-     */
-    protected $schemaPrefix = '';
+    protected string $schemaPrefix = '';
 
-    /**
-     * @var int
-     */
-    protected $maxLength;
+    protected int $maxLength = 30;
 
     /**
      * Compile an exists statement into SQL.
-     *
-     * @param \Hyperf\Database\Query\Builder $query
-     *
-     * @return string
      */
     public function compileExists(Builder $query): string
     {
         $q = clone $query;
         $q->columns = [];
         $q->selectRaw('1 as "exists"')
-          ->whereRaw('rownum = 1');
+            ->whereRaw('rownum = 1');
 
         return $this->compileSelect($q);
     }
 
     /**
      * Compile a select query into SQL.
-     *
-     * @param  \Hyperf\Database\Query\Builder
-     *
-     * @return string
      */
     public function compileSelect(Builder $query): string
     {
@@ -71,20 +56,24 @@ class OracleGrammar extends Grammar
 
         $components = $this->compileComponents($query);
 
+        $unions = $components['unions'] ?? null;
+        unset($components['unions']);
+
         // To compile the query, we'll spin through each component of the query and
         // see if that component exists. If it does we'll just call the compiler
         // function for the component which is responsible for making the SQL.
-        $sql = trim($this->concatenate($components));
-
-        // If an offset is present on the query, we will need to wrap the query in
-        // a big "ANSI" offset syntax block. This is very nasty compared to the
-        // other database systems but is necessary for implementing features.
         if ($this->isPaginationable($query, $components)) {
-            return $this->compileAnsiOffset($query, $components);
+            $sql = $this->compileAnsiOffset($query, $components);
+        } else {
+            $sql = trim($this->concatenate($components));
         }
 
-        if ($query->unions) {
-            $sql = $this->wrapUnion($sql) . ' ' . $this->compileUnions($query);
+        if ($query->unions && $unions !== null && $unions !== '') {
+            $sql = $this->wrapUnion($sql) . ' ' . trim($unions);
+
+            if (($query->unionLimit > 0 || $query->unionOffset > 0) && ! array_key_exists('lock', $components)) {
+                $sql = $this->compileUnionPagination($query, $sql);
+            }
         }
 
         $query->columns = $original;
@@ -96,10 +85,8 @@ class OracleGrammar extends Grammar
      * Compile a "between" where clause.
      *
      * @param array $where
-     *
-     * @return string
      */
-    public function whereBetweenColumns(Builder $query, $where)
+    public function whereBetweenColumns(Builder $query, $where): string
     {
         $between = $where['not'] ? 'not between' : 'between';
 
@@ -112,8 +99,6 @@ class OracleGrammar extends Grammar
 
     /**
      * Compile a truncate table statement into SQL.
-     *
-     * @return array
      */
     public function compileTruncate(Builder $query): array
     {
@@ -123,10 +108,9 @@ class OracleGrammar extends Grammar
     /**
      * Wrap a value in keyword identifiers.
      *
-     * @param Expression|string $value
+     * @param Expression|float|int|string $value
      * @param bool $prefixAlias
-     *
-     * @return string
+     * @return float|int|string
      */
     public function wrap($value, $prefixAlias = false)
     {
@@ -140,22 +124,23 @@ class OracleGrammar extends Grammar
     /**
      * Wrap a table in keyword identifiers.
      *
-     * @return string
+     * @param Expression|string $table
      */
-    public function wrapTable($table)
+    public function wrapTable($table): string
     {
         if ($this->isExpression($table)) {
-            return $this->getValue($table);
+            return (string) $this->getValue($table);
         }
 
-        if (strpos(strtolower($table), ' as ') !== false) {
-            $table = str_replace(' as ', ' ', strtolower($table));
+        if (stripos($table, ' as ') !== false) {
+            $table = (string) preg_replace('/\s+as\s+/i', ' ', $table);
         }
 
-        $tableName = $this->wrap($this->tablePrefix . $table, true);
         $segments = explode(' ', $table);
         if (count($segments) > 1) {
             $tableName = $this->wrap($this->tablePrefix . $segments[0]) . ' ' . $segments[1];
+        } else {
+            $tableName = $this->wrap($this->tablePrefix . $table, true);
         }
 
         return $this->getSchemaPrefix() . $tableName;
@@ -163,40 +148,32 @@ class OracleGrammar extends Grammar
 
     /**
      * Return the schema prefix.
-     *
-     * @return string
      */
-    public function getSchemaPrefix()
+    public function getSchemaPrefix(): string
     {
         return ! empty($this->schemaPrefix) ? $this->wrapValue($this->schemaPrefix) . '.' : '';
     }
 
     /**
      * Get max length.
-     *
-     * @return int
      */
-    public function getMaxLength()
+    public function getMaxLength(): int
     {
         return ! empty($this->maxLength) ? $this->maxLength : 30;
     }
 
     /**
      * Set the schema prefix.
-     *
-     * @param string $prefix
      */
-    public function setSchemaPrefix($prefix)
+    public function setSchemaPrefix(string $prefix): void
     {
         $this->schemaPrefix = $prefix;
     }
 
     /**
      * Set max length.
-     *
-     * @param int $length
      */
-    public function setMaxLength($length)
+    public function setMaxLength(int $length): void
     {
         $this->maxLength = $length;
     }
@@ -204,11 +181,8 @@ class OracleGrammar extends Grammar
     /**
      * Compile an insert and get ID statement into SQL.
      *
-     * @param \Hyperf\Database\Query\Builder $query
      * @param array $values
-     * @param string $sequence
-     *
-     * @return string
+     * @param null|string $sequence
      */
     public function compileInsertGetId(Builder $query, $values, $sequence = 'id'): string
     {
@@ -220,7 +194,7 @@ class OracleGrammar extends Grammar
 
         if ($backtrace && method_exists($backtrace, 'getModel')) {
             $model = $backtrace->getModel();
-            if ($model->sequence && ! isset($values[$model->getKeyName()]) && $model->incrementing) {
+            if (isset($model->sequence) && $model->sequence && ! isset($values[$model->getKeyName()]) && $model->incrementing) {
                 $values[$sequence] = null;
             }
         }
@@ -230,18 +204,14 @@ class OracleGrammar extends Grammar
 
     /**
      * Compile an insert statement into SQL.
-     *
-     * @param \Hyperf\Database\Query\Builder $query
-     * @param array $values
-     *
-     * @return string
      */
     public function compileInsert(Builder $query, array $values): string
     {
-        // Essentially we will force every insert to be treated as a batch insert which
-        // simply makes creating the SQL easier for us since we can utilize the same
-        // basic routine regardless of an amount of records given to us to insert.
         $table = $this->wrapTable($query->from);
+
+        if (empty($values)) {
+            return "insert into {$table} () values ()";
+        }
 
         if (! is_array(reset($values))) {
             $values = [$values];
@@ -249,39 +219,28 @@ class OracleGrammar extends Grammar
 
         $columns = $this->columnize(array_keys(reset($values)));
 
-        // We need to build a list of parameter place-holders of values that are bound
-        // to the query. Each insert should have the exact same amount of parameter
-        // bindings so we can just go off the first list of values in this array.
-        $parameters = $this->parameterize(reset($values));
-
-        $value = array_fill(0, count($values), "($parameters)");
-
-        if (count($value) > 1) {
+        if (count($values) > 1) {
             $insertQueries = [];
-            foreach ($value as $parameter) {
-                $parameter = str_replace(['(', ')'], '', $parameter);
-                $insertQueries[] = 'select ' . $parameter . ' from dual ';
+            foreach ($values as $record) {
+                $insertQueries[] = 'select ' . $this->parameterize($record) . ' from dual';
             }
-            $parameters = implode('union all ', $insertQueries);
 
-            return "insert into $table ($columns) $parameters";
+            return "insert into {$table} ({$columns}) " . implode(' union all ', $insertQueries);
         }
-        $parameters = implode(', ', $value);
 
-        return "insert into $table ($columns) values $parameters";
+        $parameters = '(' . $this->parameterize(reset($values)) . ')';
+
+        return "insert into {$table} ({$columns}) values {$parameters}";
     }
 
     /**
      * Compile an insert with blob field statement into SQL.
      *
-     * @param \Hyperf\Database\Query\Builder $query
      * @param array $values
      * @param array $binaries
-     * @param string $sequence
-     *
-     * @return string
+     * @param null|string $sequence
      */
-    public function compileInsertLob(Builder $query, $values, $binaries, $sequence = 'id')
+    public function compileInsertLob(Builder $query, $values, $binaries, $sequence = 'id'): string
     {
         if (empty($sequence)) {
             $sequence = 'id';
@@ -304,26 +263,26 @@ class OracleGrammar extends Grammar
         $parameters = $this->parameterize(reset($values));
         $binaryParameters = $this->parameterize(reset($binaries));
 
-        $value = array_fill(0, count($values), "$parameters");
+        $value = array_fill(0, count($values), $parameters);
         $binaryValue = array_fill(0, count($binaries), str_replace('?', 'EMPTY_BLOB()', $binaryParameters));
 
         $value = array_merge($value, $binaryValue);
         $parameters = implode(', ', array_filter($value));
 
-        return "insert into $table ($columns) values ($parameters) returning " . $binaryColumns . ', ' . $this->wrap($sequence) . ' into ' . $binaryParameters . ', ?';
+        return "insert into {$table} ({$columns}) values ({$parameters}) returning " . $binaryColumns . ', ' . $this->wrap($sequence) . ' into ' . $binaryParameters . ', ?';
     }
 
     /**
      * Compile an update statement into SQL.
      *
-     * @param array $values
-     * @param array $binaries
-     * @param string $sequence
-     *
-     * @return string
+     * @param null|string $sequence
      */
-    public function compileUpdateLob(Builder $query, array $values, array $binaries, $sequence = 'id')
+    public function compileUpdateLob(Builder $query, array $values, array $binaries, $sequence = 'id'): string
     {
+        if (empty($sequence)) {
+            $sequence = 'id';
+        }
+
         $table = $this->wrapTable($query->from);
 
         // Each one of the columns in the update statements needs to be wrapped in the
@@ -346,13 +305,14 @@ class OracleGrammar extends Grammar
 
         // create EMPTY_BLOB sql for each binary
         $binarySql = [];
-        foreach ((array) $binaryColumns as $binary) {
-            $binarySql[] = "$binary = EMPTY_BLOB()";
+        foreach (array_keys(reset($binaries)) as $binaryColumn) {
+            $binarySql[] = $this->wrap($binaryColumn) . ' = EMPTY_BLOB()';
         }
 
         // prepare binary SQLs
-        if (count($binarySql)) {
-            $binarySql = (empty($columns) ? '' : ', ') . implode(',', $binarySql);
+        $binaryClause = '';
+        if (count($binarySql) > 0) {
+            $binaryClause = (empty($columns) ? '' : ', ') . implode(', ', $binarySql);
         }
 
         // If the query has any "join" clauses, we will setup the joins on the builder
@@ -368,15 +328,13 @@ class OracleGrammar extends Grammar
         // intended records are updated by the SQL statements we generate to run.
         $where = $this->compileWheres($query);
 
-        return "update {$table}{$joins} set $columns$binarySql $where returning " . $binaryColumns . ', ' . $this->wrap($sequence) . ' into ' . $binaryParameters . ', ?';
+        return trim("update {$table}{$joins} set {$columns}{$binaryClause} {$where}") . ' returning ' . $binaryColumns . ', ' . $this->wrap($sequence) . ' into ' . $binaryParameters . ', ?';
     }
 
     /**
      * Compile the random statement into SQL.
      *
      * @param string $seed
-     *
-     * @return string
      */
     public function compileRandom($seed): string
     {
@@ -388,10 +346,8 @@ class OracleGrammar extends Grammar
      *
      * @param string $table
      * @param string $where
-     *
-     * @return string
      */
-    protected function compileDeleteWithJoins(Builder $query, $table, $where)
+    protected function compileDeleteWithJoins(Builder $query, $table, $where): string
     {
         $alias = last(explode(' as ', $table));
 
@@ -400,33 +356,23 @@ class OracleGrammar extends Grammar
         return "delete (select * from {$alias} {$joins} {$where})";
     }
 
-    /**
-     * @param Builder $query
-     * @param array $components
-     *
-     * @return bool
-     */
-    protected function isPaginationable(Builder $query, array $components)
+    protected function isPaginationable(Builder $query, array $components): bool
     {
         return ($query->limit > 0 || $query->offset > 0) && ! array_key_exists('lock', $components);
     }
 
     /**
      * Create a full ANSI offset clause for the query.
-     *
-     * @param \Hyperf\Database\Query\Builder $query
-     * @param array $components
-     *
-     * @return string
      */
-    protected function compileAnsiOffset(Builder $query, $components)
+    protected function compileAnsiOffset(Builder $query, array $components): string
     {
         // Improved response time with FIRST_ROWS(n) hint for ORDER BY queries
-        if ($query->getConnection()->getConfig('server_version') == '12c') {
+        $connection = $query->getConnection();
+        if ($connection instanceof Connection && $connection->getConfig('server_version') == '12c') {
             $components['columns'] = str_replace('select', "select /*+ FIRST_ROWS({$query->limit}) */", $components['columns']);
             $offset = $query->offset ?: 0;
             $limit = $query->limit;
-            $components['limit'] = "offset $offset rows fetch next $limit rows only";
+            $components['limit'] = "offset {$offset} rows fetch next {$limit} rows only";
 
             return $this->concatenate($components);
         }
@@ -442,16 +388,23 @@ class OracleGrammar extends Grammar
     }
 
     /**
-     * Compile the limit / offset row constraint for a query.
-     *
-     * @param \Hyperf\Database\Query\Builder $query
-     *
-     * @return string
+     * Compile pagination wrapper for union queries.
      */
-    protected function compileRowConstraint($query)
+    protected function compileUnionPagination(Builder $query, string $sql): string
     {
-        $start = $query->offset + 1;
-        $finish = $query->offset + $query->limit;
+        $offset = $query->unionOffset;
+        $limit = $query->unionLimit;
+
+        return $this->compileRowNumPagination($sql, $limit, $offset);
+    }
+
+    /**
+     * Compile the limit / offset row constraint for a query.
+     */
+    protected function compileRowConstraint(Builder $query): string
+    {
+        $start = ($query->offset ?? 0) + 1;
+        $finish = ($query->offset ?? 0) + ($query->limit ?? 0);
 
         if ($query->limit == 1 && is_null($query->offset)) {
             return '= 1';
@@ -469,42 +422,44 @@ class OracleGrammar extends Grammar
      *
      * @param string $sql
      * @param string $constraint
-     * @param Builder $query
-     *
-     * @return string
      */
-    protected function compileTableExpression($sql, $constraint, $query)
+    protected function compileTableExpression($sql, $constraint, Builder $query): string
     {
         if ($query->limit == 1 && is_null($query->offset)) {
             return "select * from ({$sql}) where rownum {$constraint}";
         }
 
-        if (! is_null($query->limit && ! is_null($query->offset))) {
-            $start = $query->offset + 1;
-            $finish = $query->offset + $query->limit;
+        return $this->compileRowNumPagination($sql, $query->limit, $query->offset);
+    }
+
+    /**
+     * Wrap SQL with Oracle ROWNUM pagination.
+     */
+    protected function compileRowNumPagination(string $sql, ?int $limit, ?int $offset): string
+    {
+        $start = ($offset ?? 0) + 1;
+
+        if (! is_null($limit)) {
+            $finish = ($offset ?? 0) + $limit;
 
             return "select t2.* from ( select rownum AS \"rn\", t1.* from ({$sql}) t1 where rownum <= {$finish}) t2 where t2.\"rn\" >= {$start}";
         }
 
-        return "select t2.* from ( select rownum AS \"rn\", t1.* from ({$sql}) t1 ) t2 where t2.\"rn\" {$constraint}";
+        return "select t2.* from ( select rownum AS \"rn\", t1.* from ({$sql}) t1 ) t2 where t2.\"rn\" >= {$start}";
     }
 
     /**
      * Wrap a union subquery in parentheses.
      *
      * @param string $sql
-     *
-     * @return string
      */
-    protected function wrapUnion($sql)
+    protected function wrapUnion($sql): string
     {
         return '(' . $sql . ')';
     }
 
     /**
      * @param string $value
-     *
-     * @return string
      */
     protected function wrapJsonSelector($value): string
     {
@@ -517,8 +472,6 @@ class OracleGrammar extends Grammar
      * Wrap a single string in keyword identifiers.
      *
      * @param string $value
-     *
-     * @return string
      */
     protected function wrapValue($value): string
     {
@@ -534,10 +487,7 @@ class OracleGrammar extends Grammar
     /**
      * Compile the lock into SQL.
      *
-     * @param \Hyperf\Database\Query\Builder $query
      * @param bool|string $value
-     *
-     * @return string
      */
     protected function compileLock(Builder $query, $value): string
     {
@@ -555,10 +505,7 @@ class OracleGrammar extends Grammar
     /**
      * Compile the "limit" portions of the query.
      *
-     * @param \Hyperf\Database\Query\Builder $query
      * @param int $limit
-     *
-     * @return string
      */
     protected function compileLimit(Builder $query, $limit): string
     {
@@ -568,10 +515,7 @@ class OracleGrammar extends Grammar
     /**
      * Compile the "offset" portions of the query.
      *
-     * @param \Hyperf\Database\Query\Builder $query
      * @param int $offset
-     *
-     * @return string
      */
     protected function compileOffset(Builder $query, $offset): string
     {
@@ -579,34 +523,46 @@ class OracleGrammar extends Grammar
     }
 
     /**
+     * Compile the "union" queries attached to the main query.
+     */
+    protected function compileUnions(Builder $query): string
+    {
+        $sql = '';
+
+        foreach ($query->unions as $union) {
+            $sql .= $this->compileUnion($union);
+        }
+
+        if (! empty($query->unionOrders)) {
+            $sql .= ' ' . $this->compileOrders($query, $query->unionOrders);
+        }
+
+        return trim($sql);
+    }
+
+    /**
      * Compile a "where date" clause.
      *
-     * @param \Hyperf\Database\Query\Builder $query
      * @param array $where
-     *
-     * @return string
      */
     protected function whereDate(Builder $query, $where): string
     {
         $value = $this->parameter($where['value']);
 
-        return "trunc({$this->wrap($where['column'])}) {$where['operator']} $value";
+        return "trunc({$this->wrap($where['column'])}) {$where['operator']} {$value}";
     }
 
     /**
      * Compile a date based where clause.
      *
      * @param string $type
-     * @param \Hyperf\Database\Query\Builder $query
      * @param array $where
-     *
-     * @return string
      */
     protected function dateBasedWhere($type, Builder $query, $where): string
     {
         $value = $this->parameter($where['value']);
 
-        return "extract ($type from {$this->wrap($where['column'])}) {$where['operator']} $value";
+        return "extract ({$type} from {$this->wrap($where['column'])}) {$where['operator']} {$value}";
     }
 
     /**
@@ -614,19 +570,16 @@ class OracleGrammar extends Grammar
      *
      * For safety, whereIntegerInRaw ensures this method is only used with integer values.
      *
-     * @param \Hyperf\Database\Query\Builder $query
      * @param array $where
-     *
-     * @return string
      */
     protected function whereNotInRaw(Builder $query, $where): string
     {
         if (! empty($where['values'])) {
             if (is_array($where['values']) && count($where['values']) > 1000) {
-                return $this->resolveClause($where['column'], $where['values'], 'not in');
+                return $this->resolveClause($where['column'], $where['values'], 'not in', 'and');
             }
+
             return $this->wrap($where['column']) . ' not in (' . implode(', ', $where['values']) . ')';
-            
         }
 
         return '1 = 1';
@@ -637,19 +590,16 @@ class OracleGrammar extends Grammar
      *
      * For safety, whereIntegerInRaw ensures this method is only used with integer values.
      *
-     * @param \Hyperf\Database\Query\Builder $query
      * @param array $where
-     *
-     * @return string
      */
     protected function whereInRaw(Builder $query, $where): string
     {
         if (! empty($where['values'])) {
             if (is_array($where['values']) && count($where['values']) > 1000) {
-                return $this->resolveClause($where['column'], $where['values'], 'in');
+                return $this->resolveClause($where['column'], $where['values'], 'in', 'or');
             }
+
             return $this->wrap($where['column']) . ' in (' . implode(', ', $where['values']) . ')';
-            
         }
 
         return '0 = 1';
@@ -657,8 +607,6 @@ class OracleGrammar extends Grammar
 
     /**
      * Compile a union aggregate query into SQL.
-     *
-     * @return string
      */
     protected function compileUnionAggregate(Builder $query): string
     {
@@ -669,20 +617,16 @@ class OracleGrammar extends Grammar
         return $sql . ' from (' . $this->compileSelect($query) . ') ' . $this->wrapTable('temp_table');
     }
 
-    private function resolveClause($column, $values, $type)
+    private function resolveClause(mixed $column, array $values, string $type, string $boolean = 'or'): string
     {
         $chunks = array_chunk($values, 1000);
-        $whereClause = '';
-        $i = 0;
-        $type = $this->wrap($column) . ' ' . $type . ' ';
-        foreach ($chunks as $ch) {
-            if ($i === 1) {
-                $type = ' or ' . $type . ' ';
-            }
-            $whereClause .= $type . '(' . implode(', ', $ch) . ')';
-            $i++;
+        $wrappedColumn = $this->wrap($column);
+        $clauses = [];
+
+        foreach ($chunks as $chunk) {
+            $clauses[] = "{$wrappedColumn} {$type} (" . implode(', ', $chunk) . ')';
         }
 
-        return '(' . $whereClause . ')';
+        return '(' . implode(" {$boolean} ", $clauses) . ')';
     }
 }

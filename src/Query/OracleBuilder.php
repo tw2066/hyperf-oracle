@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace Hyperf\Database\Oracle\Query;
 
 use Closure;
-use Hyperf\Database\Model\Model;
 use Hyperf\Contract\Arrayable;
+use Hyperf\Database\Model\Builder as ModelBuilder;
+use Hyperf\Database\Model\Model;
 use Hyperf\Database\Model\Relations\Relation;
 use Hyperf\Database\Oracle\Query\Grammars\OracleGrammar;
+use Hyperf\Database\Oracle\Query\Processors\OracleProcessor;
 use Hyperf\Database\Query\Builder;
 use Hyperf\Database\Query\Expression;
 use InvalidArgumentException;
@@ -19,13 +21,10 @@ class OracleBuilder extends Builder
      * Where between columns.
      *
      * @param string $column
-     * @param array $values
      * @param string $boolean
      * @param bool $not
-     *
-     * @return \Hyperf\Database\Oracle\Query\OracleBuilder
      */
-    public function whereBetweenColumns($column, array $values, $boolean = 'and', $not = false): OracleBuilder
+    public function whereBetweenColumns($column, array $values, $boolean = 'and', $not = false): static
     {
         $type = 'betweenColumns';
 
@@ -38,8 +37,6 @@ class OracleBuilder extends Builder
      * Get the count of the total records for the paginator.
      *
      * @param array $columns
-     *
-     * @return int
      */
     public function getCountForPagination($columns = ['*']): int
     {
@@ -50,7 +47,9 @@ class OracleBuilder extends Builder
         // just return the count of the entire results set since that will be correct.
         if (! isset($results[0])) {
             return 0;
-        } elseif (is_object($results[0])) {
+        }
+
+        if (is_object($results[0])) {
             return (int) (property_exists($results[0], 'AGGREGATE') ? $results[0]->AGGREGATE : $results[0]->aggregate);
         }
 
@@ -59,12 +58,6 @@ class OracleBuilder extends Builder
 
     /**
      * Insert a new record and get the value of the primary key.
-     *
-     * @param array $values
-     * @param array $binaries
-     * @param string $sequence
-     *
-     * @return int
      */
     public function insertLob(array $values, array $binaries, ?string $sequence = 'id'): int
     {
@@ -75,6 +68,7 @@ class OracleBuilder extends Builder
         $values = $this->cleanBindings($values);
         $binaries = $this->cleanBindings($binaries);
 
+        /** @var OracleProcessor $processor */
         $processor = $this->processor;
 
         return $processor->saveLob($this, $sql, $values, $binaries);
@@ -82,23 +76,19 @@ class OracleBuilder extends Builder
 
     /**
      * Update a new record with blob field.
-     *
-     * @param array $values
-     * @param array $binaries
-     * @param string $sequence
-     *
-     * @return int
      */
     public function updateLob(array $values, array $binaries, ?string $sequence = 'id'): int
     {
         $bindings = array_values(array_merge($values, $this->getBindings()));
 
+        /** @var OracleGrammar $grammar */
         $grammar = $this->grammar;
         $sql = $grammar->compileUpdateLob($this, $values, $binaries, $sequence);
 
         $values = $this->cleanBindings($bindings);
         $binaries = $this->cleanBindings($binaries);
 
+        /** @var OracleProcessor $processor */
         $processor = $this->processor;
 
         return $processor->saveLob($this, $sql, $values, $binaries);
@@ -113,8 +103,6 @@ class OracleBuilder extends Builder
      * @param mixed $values
      * @param string $boolean
      * @param bool $not
-     *
-     * @return \Hyperf\Database\Query\Builder
      */
     public function whereIn($column, mixed $values, $boolean = 'and', $not = false): Builder
     {
@@ -141,17 +129,19 @@ class OracleBuilder extends Builder
     /**
      * Set the table which the query is targeting.
      *
-     * @param Closure|\Hyperf\Database\Query\Builder|string $table
-     * @param string|null $as
-     *
-     * @return \Hyperf\Database\Oracle\Query\OracleBuilder
+     * @param Builder|Closure|Expression|Model|ModelBuilder|Relation|string $table
+     * @param null|string $as
      */
-    public function from($table, $as = null): OracleBuilder
+    public function from($table, $as = null): static
     {
-        if ($table instanceof self ||
-        $table instanceof Model ||
-        $table instanceof Relation ||
-        $table instanceof Closure) {
+        if (
+            $table instanceof Builder
+            || $table instanceof ModelBuilder
+            || $table instanceof Model
+            || $table instanceof Relation
+            || $table instanceof Closure
+        ) {
+            /** @var static */
             return $this->fromSub($table, $as);
         }
 
@@ -163,33 +153,29 @@ class OracleBuilder extends Builder
     /**
      * Makes "from" fetch from a subquery.
      *
-     * @param Closure|\Hyperf\Database\Query\Builder|string $query
+     * @param Builder|Closure|ModelBuilder|string $query
      * @param string $as
-     *
-     * @return \Hyperf\Database\Query\Builder|static
-     *
      * @throws InvalidArgumentException
      */
     public function fromSub($query, $as): Builder
     {
         [$query, $bindings] = $this->createSub($query);
 
-        return $this->fromRaw('(' . $query . ') ' . $this->grammar->wrapTable($as), $bindings);
+        $alias = ($as !== null && $as !== '') ? ' ' . $this->grammar->wrapTable($as) : '';
+
+        return $this->fromRaw('(' . $query . ')' . $alias, $bindings);
     }
 
     /**
      * Add a subquery join clause to the query.
      *
-     * @param Closure|\Hyperf\Database\Query\Builder|string $query
+     * @param Builder|Closure|ModelBuilder|string $query
      * @param string $as
      * @param Closure|string $first
-     * @param string|null $operator
-     * @param string|null $second
+     * @param null|string $operator
+     * @param null|string $second
      * @param string $type
      * @param bool $where
-     *
-     * @return \Hyperf\Database\Query\Builder|static
-     *
      * @throws InvalidArgumentException
      */
     public function joinSub($query, $as, $first, $operator = null, $second = null, $type = 'inner', $where = false): Builder
@@ -207,19 +193,16 @@ class OracleBuilder extends Builder
      * Set the columns to be selected.
      *
      * @param array|mixed $columns
-     *
-     * @return \Hyperf\Database\Oracle\Query\OracleBuilder
      */
-    public function select($columns = ['*']): OracleBuilder
+    public function select($columns = ['*']): static
     {
         $this->bindings['select'] = [];
-        return parent::select($columns);
+
+        return parent::select(is_array($columns) ? $columns : func_get_args());
     }
 
     /**
      * Clone the query.
-     *
-     * @return static
      */
     public function clone(): static
     {
@@ -230,8 +213,6 @@ class OracleBuilder extends Builder
      * Run a pagination count query.
      *
      * @param array $columns
-     *
-     * @return array
      */
     protected function runPaginationCountQuery($columns = ['*']): array
     {
@@ -259,17 +240,20 @@ class OracleBuilder extends Builder
 
     /**
      * Run the query as a "select" statement against the connection.
-     *
-     * @return array
      */
     protected function runSelect(): array
     {
         if ($this->lock) {
             $this->connection->beginTransaction();
-            $result = $this->connection->select($this->toSql(), $this->getBindings(), ! $this->useWritePdo);
-            $this->connection->commit();
+            try {
+                $result = $this->connection->select($this->toSql(), $this->getBindings(), ! $this->useWritePdo);
+                $this->connection->commit();
 
-            return $result;
+                return $result;
+            } catch (\Throwable $e) {
+                $this->connection->rollBack();
+                throw $e;
+            }
         }
 
         return $this->connection->select($this->toSql(), $this->getBindings(), ! $this->useWritePdo);

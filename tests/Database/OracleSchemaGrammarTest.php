@@ -7,14 +7,12 @@ use Hyperf\Database\Oracle\Schema\Grammars\OracleGrammar;
 use Hyperf\Database\Oracle\Schema\OracleBlueprint as Blueprint;
 use Hyperf\Database\Query\Expression;
 use Mockery as m;
+use Mockery\Adapter\Phpunit\MockeryPHPUnitIntegration;
 use PHPUnit\Framework\TestCase;
 
 class OracleSchemaGrammarTest extends TestCase
 {
-    public function tearDown(): void
-    {
-        m::close();
-    }
+    use MockeryPHPUnitIntegration;
 
     public function testBasicCreateTabletetet()
     {
@@ -73,7 +71,7 @@ class OracleSchemaGrammarTest extends TestCase
 
         $statements = $blueprint->toSql($conn, $this->getGrammar());
 
-        $this->assertEquals(2, count($statements));
+        $this->assertEquals(1, count($statements));
         $this->assertEquals(
             'create table USERS ( "ID" number(10,0) not null, "EMAIL" varchar2(255) not null, constraint users_id_pk primary key ( "ID" ) )',
             $statements[0]
@@ -95,7 +93,7 @@ class OracleSchemaGrammarTest extends TestCase
 
         $statements = $blueprint->toSql($conn, $grammar);
 
-        $this->assertEquals(3, count($statements));
+        $this->assertEquals(1, count($statements));
         $this->assertEquals(
             'create table PREFIX_USERS ( "ID" number(10,0) not null, "EMAIL" varchar2(255) not null, "FOO_ID" number(10,0) not null, constraint users_foo_id_fk foreign key ( "FOO_ID" ) references PREFIX_ORDERS ( "ID" ), constraint users_id_pk primary key ( "ID" ) )',
             $statements[0]
@@ -131,7 +129,7 @@ class OracleSchemaGrammarTest extends TestCase
 
         $statements = $blueprint->toSql($conn, $this->getGrammar());
 
-        $this->assertEquals(2, count($statements));
+        $this->assertEquals(1, count($statements));
         $this->assertEquals(
             'create table USERS ( "ID" number(10,0) not null, "EMAIL" varchar2(255) default \'user@test.com\' not null, constraint users_id_pk primary key ( "ID" ) )',
             $statements[0]
@@ -172,7 +170,7 @@ class OracleSchemaGrammarTest extends TestCase
 
         $statements = $blueprint->toSql($conn, $grammar);
 
-        $this->assertEquals(2, count($statements));
+        $this->assertEquals(1, count($statements));
         $this->assertEquals(
             'create table PREFIX_USERS ( "ID" number(10,0) not null, "EMAIL" varchar2(255) not null, constraint prefix_users_id_pk primary key ( "ID" ) )',
             $statements[0]
@@ -195,7 +193,7 @@ class OracleSchemaGrammarTest extends TestCase
 
         $statements = $blueprint->toSql($conn, $grammar);
 
-        $this->assertEquals(3, count($statements));
+        $this->assertEquals(1, count($statements));
         $this->assertEquals(
             'create table PREFIX_USERS ( "ID" number(10,0) not null, "EMAIL" varchar2(255) not null, "FOO_ID" number(10,0) not null, constraint users_foo_id_fk foreign key ( "FOO_ID" ) references PREFIX_ORDERS ( "ID" ), constraint prefix_users_id_pk primary key ( "ID" ) )',
             $statements[0]
@@ -217,7 +215,7 @@ class OracleSchemaGrammarTest extends TestCase
 
         $statements = $blueprint->toSql($conn, $grammar);
 
-        $this->assertEquals(3, count($statements));
+        $this->assertEquals(1, count($statements));
         $this->assertEquals(
             'create table PREFIX_USERS ( "ID" number(10,0) not null, "EMAIL" varchar2(255) not null, "FOO_ID" number(10,0) not null, constraint users_foo_id_fk foreign key ( "FOO_ID" ) references PREFIX_ORDERS ( "ID" ) on delete cascade, constraint users_id_pk primary key ( "ID" ) )',
             $statements[0]
@@ -919,7 +917,7 @@ class OracleSchemaGrammarTest extends TestCase
 
         $statements = $blueprint->toSql($conn, $grammar);
 
-        $this->assertEquals(3, count($statements));
+        $this->assertEquals(1, count($statements));
         $this->assertEquals(
             'create table PREFIX_USERS ( "ID" number(10,0) not null, "EMAIL" varchar2(255) not null, "VERY_LONG_FOO_BAR_ID" number(10,0) not null, constraint prefix_users_very_long_foo_bar_id_fk foreign key ( "VERY_LONG_FOO_BAR_ID" ) references PREFIX_ORDERS ( "ID" ), constraint prefix_users_id_pk primary key ( "ID" ) )',
             $statements[0]
@@ -947,5 +945,52 @@ class OracleSchemaGrammarTest extends TestCase
         $expected = $statements;
 
         $this->assertEquals($expected, $statement);
+    }
+
+    public function testDropIfExistsChecksTableCountBeforeDropping()
+    {
+        $blueprint = new Blueprint('users');
+        $blueprint->dropIfExists();
+        $statements = $blueprint->toSql($this->getConnection(), $this->getGrammar());
+
+        $this->assertCount(1, $statements);
+        $this->assertStringContainsString("select count(*) into c from user_tables where table_name = upper('USERS')", $statements[0]);
+        $this->assertStringContainsString('if c > 0 then', $statements[0]);
+        $this->assertStringContainsString("execute immediate 'drop table USERS'", $statements[0]);
+        $this->assertStringContainsString('end if;', $statements[0]);
+    }
+
+    public function testWrapExpressionDoesNotThrowTypeError()
+    {
+        $grammar = $this->getGrammar();
+        $this->assertSame('SYSDATE', $grammar->wrap(new Expression('SYSDATE')));
+    }
+
+    public function testCompositeIndexWithMoreThanTwoColumnsUnderStrictTypes()
+    {
+        $blueprint = new Blueprint('users');
+        $blueprint->index(['col1', 'col2', 'col3']);
+        $statements = $blueprint->toSql($this->getConnection(), $this->getGrammar());
+
+        $this->assertCount(1, $statements);
+        $this->assertMatchesRegularExpression('/^create index users_comp_\d+_\d+ on USERS \( "COL1", "COL2", "COL3" \)$/', $statements[0]);
+    }
+
+    public function testHyperf32SchemaIntrospectionCompilation()
+    {
+        $grammar = $this->getGrammar();
+
+        $this->assertStringContainsString('all_tables', $grammar->compileTables('scott'));
+        $this->assertStringContainsString("upper('scott')", $grammar->compileGetAllTables(['scott']));
+        $this->assertStringContainsString('user_tables', $grammar->compileGetAllTables());
+        $this->assertStringContainsString('all_views', $grammar->compileViews('scott'));
+        $this->assertStringContainsString('all_views', $grammar->compileGetAllViews(['scott']));
+        $this->assertStringContainsString('DROP VIEW', $grammar->compileDropAllViews(['v_users']));
+        $this->assertStringContainsString('DROP TYPE', $grammar->compileDropAllTypes(['t_custom']));
+        $this->assertStringContainsString('all_tab_cols', $grammar->compileColumns());
+        $this->assertStringContainsString('all_indexes', $grammar->compileIndexes('scott', 'users'));
+        $this->assertStringContainsString('all_constraints', $grammar->compileForeignKeys('scott', 'users'));
+        $this->assertStringContainsString('ENABLE CONSTRAINT', $grammar->compileEnableForeignKeyConstraints());
+        $this->assertStringContainsString('DISABLE CONSTRAINT', $grammar->compileDisableForeignKeyConstraints());
     }
 }

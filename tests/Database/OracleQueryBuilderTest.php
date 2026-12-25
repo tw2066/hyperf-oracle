@@ -15,6 +15,7 @@ use Hyperf\Paginator\LengthAwarePaginator;
 use Hyperf\Paginator\Paginator;
 use InvalidArgumentException;
 use Mockery as m;
+use Mockery\Adapter\Phpunit\MockeryPHPUnitIntegration;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Hyperf\Database\Oracle\Query\Grammars\OracleGrammar;
@@ -25,10 +26,7 @@ use function Hyperf\Collection\collect;
 
 class OracleQueryBuilderTest extends TestCase
 {
-    public function tearDown(): void
-    {
-        m::close();
-    }
+    use MockeryPHPUnitIntegration;
 
     public function testBasicSelect()
     {
@@ -663,7 +661,7 @@ class OracleQueryBuilderTest extends TestCase
         $builder = $this->getBuilder();
         $builder->select('*')->from('users')->where('id', '=', 1);
         $builder->union($this->getBuilder()->select('*')->from('users')->where('id', '=', 2));
-        $this->assertSame('(select * from "USERS" where "ID" = ? union select * from "USERS" where "ID" = ?) union select * from "USERS" where "ID" = ?',
+        $this->assertSame('(select * from "USERS" where "ID" = ?) union select * from "USERS" where "ID" = ?',
             $builder->toSql());
         $this->assertEquals([0 => 1, 1 => 2], $builder->getBindings());
     }
@@ -673,7 +671,7 @@ class OracleQueryBuilderTest extends TestCase
         $builder = $this->getBuilder();
         $builder->select('*')->from('users')->where('id', '=', 1);
         $builder->unionAll($this->getBuilder()->select('*')->from('users')->where('id', '=', 2));
-        $this->assertEquals('(select * from "USERS" where "ID" = ? union all select * from "USERS" where "ID" = ?) union all select * from "USERS" where "ID" = ?',
+        $this->assertEquals('(select * from "USERS" where "ID" = ?) union all select * from "USERS" where "ID" = ?',
             $builder->toSql());
         $this->assertEquals([0 => 1, 1 => 2], $builder->getBindings());
     }
@@ -684,7 +682,7 @@ class OracleQueryBuilderTest extends TestCase
         $builder->select('*')->from('users')->where('id', '=', 1);
         $builder->union($this->getBuilder()->select('*')->from('users')->where('id', '=', 2));
         $builder->union($this->getBuilder()->select('*')->from('users')->where('id', '=', 3));
-        $this->assertEquals('(select * from "USERS" where "ID" = ? union select * from "USERS" where "ID" = ? union select * from "USERS" where "ID" = ?) union select * from "USERS" where "ID" = ? union select * from "USERS" where "ID" = ?',
+        $this->assertEquals('(select * from "USERS" where "ID" = ?) union select * from "USERS" where "ID" = ? union select * from "USERS" where "ID" = ?',
             $builder->toSql());
         $this->assertEquals([0 => 1, 1 => 2, 2 => 3], $builder->getBindings());
     }
@@ -695,7 +693,7 @@ class OracleQueryBuilderTest extends TestCase
         $builder->select('*')->from('users')->where('id', '=', 1);
         $builder->unionAll($this->getBuilder()->select('*')->from('users')->where('id', '=', 2));
         $builder->unionAll($this->getBuilder()->select('*')->from('users')->where('id', '=', 3));
-        $this->assertEquals('(select * from "USERS" where "ID" = ? union all select * from "USERS" where "ID" = ? union all select * from "USERS" where "ID" = ?) union all select * from "USERS" where "ID" = ? union all select * from "USERS" where "ID" = ?',
+        $this->assertEquals('(select * from "USERS" where "ID" = ?) union all select * from "USERS" where "ID" = ? union all select * from "USERS" where "ID" = ?',
             $builder->toSql());
         $this->assertEquals([0 => 1, 1 => 2, 2 => 3], $builder->getBindings());
     }
@@ -706,7 +704,7 @@ class OracleQueryBuilderTest extends TestCase
         $builder->select('*')->from('users')->where('id', '=', 1);
         $builder->union($this->getBuilder()->select('*')->from('users')->where('id', '=', 2));
         $builder->orderBy('id', 'desc');
-        $this->assertEquals('(select * from "USERS" where "ID" = ? union select * from "USERS" where "ID" = ? order by "ID" desc) union select * from "USERS" where "ID" = ? order by "ID" desc',
+        $this->assertEquals('(select * from "USERS" where "ID" = ?) union select * from "USERS" where "ID" = ? order by "ID" desc',
             $builder->toSql());
         $this->assertEquals([0 => 1, 1 => 2], $builder->getBindings());
     }
@@ -717,10 +715,10 @@ class OracleQueryBuilderTest extends TestCase
         $builder->select('*')->from('users');
         $builder->union($this->getBuilder()->select('*')->from('dogs'));
         $builder->skip(5)->take(10);
-        $this->assertSame('(select * from "USERS" union select * from "DOGS") union select * from "DOGS"  ', $builder->toSql());
+        $this->assertSame('select t2.* from ( select rownum AS "rn", t1.* from ((select * from "USERS") union select * from "DOGS") t1 where rownum <= 15) t2 where t2."rn" >= 6', $builder->toSql());
 
         $builder = $this->getBuilder();
-        $expectedSql = '(select "A" from "T1" where "A" = ? and "B" = ? union select "A" from "T2" where "A" = ? and "B" = ? order by "A" asc) union select "A" from "T2" where "A" = ? and "B" = ? order by "A" asc ';
+        $expectedSql = 'select t2.* from ( select rownum AS "rn", t1.* from ((select "A" from "T1" where "A" = ? and "B" = ?) union select "A" from "T2" where "A" = ? and "B" = ? order by "A" asc) t1 where rownum <= 10) t2 where t2."rn" >= 1';
         $union = $this->getBuilder()->select('a')->from('t2')->where('a', 11)->where('b', 2);
         $builder->select('a')->from('t1')->where('a', 10)->where('b', 1)->union($union)->orderBy('a')->limit(10);
         $this->assertEquals($expectedSql, $builder->toSql());
@@ -735,13 +733,13 @@ class OracleQueryBuilderTest extends TestCase
             $join->on('dogs.breed_id', '=', 'breeds.id')
                 ->where('breeds.is_native', '=', 1);
         }));
-        $this->assertSame('(select * from "USERS" union select * from "DOGS" inner join "BREEDS" on "DOGS"."BREED_ID" = "BREEDS"."ID" and "BREEDS"."IS_NATIVE" = ?) union select * from "DOGS" inner join "BREEDS" on "DOGS"."BREED_ID" = "BREEDS"."ID" and "BREEDS"."IS_NATIVE" = ?', $builder->toSql());
+        $this->assertSame('(select * from "USERS") union select * from "DOGS" inner join "BREEDS" on "DOGS"."BREED_ID" = "BREEDS"."ID" and "BREEDS"."IS_NATIVE" = ?', $builder->toSql());
         $this->assertEquals([0 => 1], $builder->getBindings());
     }
 
     public function testUnionAggregate()
     {
-        $expected = 'select count(*) as aggregate from ((select * from "POSTS" union select * from "VIDEOS") union select * from "VIDEOS") "TEMP_TABLE"';
+        $expected = 'select count(*) as aggregate from ((select * from "POSTS") union select * from "VIDEOS") "TEMP_TABLE"';
         $builder = $this->getBuilder();
 
         $builder->getConnection()->shouldReceive('select')->once()->andReturnUsing(function ($actualQuery) use ($expected) {
@@ -979,7 +977,7 @@ class OracleQueryBuilderTest extends TestCase
         $builder = $this->getBuilder();
         $builder->select('*')->from('users')->offset(10);
         $this->assertEquals(
-            'select t2.* from ( select rownum AS "rn", t1.* from (select * from "USERS") t1 where rownum <= 10) t2 where t2."rn" >= 11',
+            'select t2.* from ( select rownum AS "rn", t1.* from (select * from "USERS") t1 ) t2 where t2."rn" >= 11',
             $builder->toSql()
         );
     }
@@ -1926,7 +1924,7 @@ class OracleQueryBuilderTest extends TestCase
         $builder->getConnection()
                 ->shouldReceive('insert')
                 ->once()
-                ->with('insert into "USERS" ("EMAIL") select ? from dual union all select ? from dual ', ['foo', 'foo'])
+                ->with('insert into "USERS" ("EMAIL") select ? from dual union all select ? from dual', ['foo', 'foo'])
                 ->andReturn(true);
         $data[] = ['email' => 'foo'];
         $data[] = ['email' => 'foo'];
@@ -1993,7 +1991,7 @@ class OracleQueryBuilderTest extends TestCase
     public function testMultipleInsertsWithExpressionValues()
     {
         $builder = $this->getBuilder();
-        $builder->getConnection()->shouldReceive('insert')->once()->with('insert into "USERS" ("EMAIL") select UPPER\'Foo\' from dual union all select UPPER\'Foo\' from dual ', [])->andReturn(true);
+        $builder->getConnection()->shouldReceive('insert')->once()->with('insert into "USERS" ("EMAIL") select UPPER(\'Foo\') from dual union all select LOWER(\'Foo\') from dual', [])->andReturn(true);
         $result = $builder->from('users')->insert([['email' => new Raw("UPPER('Foo')")], ['email' => new Raw("LOWER('Foo')")]]);
         $this->assertTrue($result);
     }
@@ -2936,6 +2934,45 @@ class OracleQueryBuilderTest extends TestCase
 
         $this->assertSame('select * from "USERS" where "EMAIL" = ? order by DBMS_RANDOM.RANDOM', $builder->toSql());
         $this->assertEquals([0 => 'foo'], $builder->getBindings());
+    }
+
+    public function testSelectWithVariadicArgumentsPreservesAllColumns()
+    {
+        $builder = $this->getBuilder();
+        $builder->select('id', 'name', 'email')->from('users');
+
+        $this->assertSame('select "ID", "NAME", "EMAIL" from "USERS"', $builder->toSql());
+    }
+
+    public function testPaginatedSelectRestoresOriginalNullColumns()
+    {
+        $builder = $this->getBuilder();
+        $builder->from('users')->limit(10)->offset(5);
+
+        $sql = $builder->toSql();
+        $this->assertSame('select t2.* from ( select rownum AS "rn", t1.* from (select * from "USERS") t1 where rownum <= 15) t2 where t2."rn" >= 6', $sql);
+        $this->assertNull($builder->columns);
+    }
+
+    public function testWhereIntegerInRawAndNotInRawOverThousandUseCorrectConjunction()
+    {
+        $ids = range(1, 1001);
+
+        $inBuilder = $this->getBuilder();
+        $inBuilder->from('users')->whereIntegerInRaw('id', $ids);
+        $this->assertStringContainsString(') or "ID" in (1001))', $inBuilder->toSql());
+
+        $notInBuilder = $this->getBuilder();
+        $notInBuilder->from('users')->whereIntegerNotInRaw('id', $ids);
+        $this->assertStringContainsString(') and "ID" not in (1001))', $notInBuilder->toSql());
+    }
+
+    public function testWhereBetweenColumns()
+    {
+        $builder = $this->getBuilder();
+        $builder->from('events')->whereBetweenColumns('target_date', ['start_date', 'end_date']);
+
+        $this->assertSame('select * from "EVENTS" where "TARGET_DATE" between "START_DATE" and "END_DATE"', $builder->toSql());
     }
 
     protected function getConnection()

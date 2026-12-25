@@ -16,55 +16,36 @@ class OracleGrammar extends Grammar
 {
     /**
      * The keyword identifier wrapper format.
-     *
-     * @var string
      */
     protected string $wrapper = '%s';
 
     /**
      * The possible column modifiers.
-     *
-     * @var array
      */
     protected array $modifiers = ['Increment', 'Nullable', 'Default'];
 
     /**
      * The possible column serials.
-     *
-     * @var array
      */
     protected array $serials = ['bigInteger', 'integer', 'mediumInteger', 'smallInteger', 'tinyInteger'];
 
-    /**
-     * @var string
-     */
     protected string $schemaPrefix = '';
 
-    /**
-     * @var int
-     */
     protected int $maxLength = 50;
 
     /**
      * If this Grammar supports schema changes wrapped in a transaction.
-     *
-     * @var bool
      */
     protected bool $transactions = true;
 
     /**
      * Compile a create table command.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     * @param \Hyperf\Support\Fluent $command
-     *
-     * @return string
      */
     public function compileCreate(Blueprint $blueprint, Fluent $command): string
     {
         $columns = implode(', ', $this->getColumns($blueprint));
 
-        $sql = 'create table ' . $this->wrapTable($blueprint) . " ( $columns";
+        $sql = 'create table ' . $this->wrapTable($blueprint) . " ( {$columns}";
 
         /*
          * To be able to name the primary/foreign keys when the table is
@@ -72,21 +53,15 @@ class OracleGrammar extends Grammar
          * key commands and add the columns to the table's declaration
          * here so they can be created on the tables.
          */
-        $sql .= (string) $this->addForeignKeys($blueprint);
+        $sql .= $this->addForeignKeys($blueprint);
 
-        $sql .= (string) $this->addPrimaryKeys($blueprint);
+        $sql .= $this->addPrimaryKeys($blueprint);
 
         $sql .= ' )';
 
         return $sql;
     }
 
-    /**
-     * @param string $name
-     * @param \Hyperf\Database\Connection $connection
-     *
-     * @return bool
-     */
     public function compileCreateDatabase(string $name, Connection $connection): bool
     {
         return true;
@@ -94,11 +69,6 @@ class OracleGrammar extends Grammar
 
     /**
      * Compile a drop fulltext index command.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     * @param \Hyperf\Support\Fluent $command
-     *
-     * @return string
      */
     public function compileDropFullText(Blueprint $blueprint, Fluent $command): string
     {
@@ -108,20 +78,15 @@ class OracleGrammar extends Grammar
             return $this->compileDropIndex($blueprint, $command);
         }
 
-        $dropFullTextSql = "for idx_rec in (select idx_name from ctx_user_indexes where idx_text_name in ($columns)) loop
+        $dropFullTextSql = "for idx_rec in (select idx_name from ctx_user_indexes where idx_text_name in ({$columns})) loop
             execute immediate 'drop index ' || idx_rec.idx_name;
         end loop;";
 
-        return "begin $dropFullTextSql end;";
+        return "begin {$dropFullTextSql} end;";
     }
 
     /**
      * Compile a fulltext index key command.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     * @param \Hyperf\Support\Fluent $command
-     *
-     * @return string
      */
     public function compileFullText(Blueprint $blueprint, Fluent $command): string
     {
@@ -143,8 +108,8 @@ class OracleGrammar extends Grammar
 
             $parametersIndex .= 'sync(on commit)';
 
-            $sql = "execute immediate 'create index {$indexName} on $tableName ($column) indextype is 
-                ctxsys.context parameters (''$parametersIndex'')';";
+            $sql = "execute immediate 'create index {$indexName} on {$tableName} ({$column}) indextype is 
+                ctxsys.context parameters (''{$parametersIndex}'')';";
 
             $sqlStatements[] = $sql;
         }
@@ -154,10 +119,6 @@ class OracleGrammar extends Grammar
 
     /**
      * Wrap a table in keyword identifiers.
-     *
-     * @param mixed $table
-     *
-     * @return string
      */
     public function wrapTable(mixed $table): string
     {
@@ -169,23 +130,22 @@ class OracleGrammar extends Grammar
     /**
      * Wrap a value in keyword identifiers.
      *
-     * @param Fluent|Expression|string $value
      * @param bool $prefixAlias
-     *
-     * @return string
      */
-    public function wrap(Fluent|Expression|string $value, $prefixAlias = false): string
+    public function wrap(Expression|Fluent|string $value, $prefixAlias = false): string
     {
+        if ($this->isExpression($value)) {
+            return (string) $this->getValue($value);
+        }
+
         return parent::wrap(
-            $value instanceof Fluent ? strtoupper($value->name) : strtoupper($value),
+            $value instanceof Fluent ? strtoupper((string) $value->name) : strtoupper($value),
             $prefixAlias
         );
     }
 
     /**
      * Get the schema prefix.
-     *
-     * @return string
      */
     public function getSchemaPrefix(): string
     {
@@ -194,8 +154,6 @@ class OracleGrammar extends Grammar
 
     /**
      * Get max length.
-     *
-     * @return int
      */
     public function getMaxLength(): int
     {
@@ -204,10 +162,6 @@ class OracleGrammar extends Grammar
 
     /**
      * Set the schema prefix.
-     *
-     * @param string $prefix
-     *
-     * @return void
      */
     public function setSchemaPrefix(string $prefix): void
     {
@@ -216,10 +170,6 @@ class OracleGrammar extends Grammar
 
     /**
      * Set max length.
-     *
-     * @param int $length
-     *
-     * @return void
      */
     public function setMaxLength(int $length): void
     {
@@ -228,8 +178,6 @@ class OracleGrammar extends Grammar
 
     /**
      * Compile the query to determine if a table exists.
-     *
-     * @return string
      */
     public function compileTableExists(): string
     {
@@ -237,10 +185,174 @@ class OracleGrammar extends Grammar
     }
 
     /**
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     *
-     * @return array
+     * Compile the query to determine the tables.
      */
+    public function compileTables(?string $schema = null): string
+    {
+        $ownerCondition = ! empty($schema)
+            ? 'upper(t.owner) = upper(' . $this->quoteString($schema) . ')'
+            : 't.owner = user';
+
+        return 'select lower(t.table_name) as "name", lower(t.owner) as "schema", '
+            . 'c.comments as "comment" '
+            . 'from all_tables t '
+            . 'left join all_tab_comments c on t.owner = c.owner and t.table_name = c.table_name '
+            . "where {$ownerCondition} and t.secondary = 'N' "
+            . 'order by t.table_name';
+    }
+
+    /**
+     * Compile the SQL needed to retrieve all table names.
+     */
+    public function compileGetAllTables(array $schemas = []): string
+    {
+        if (! empty($schemas)) {
+            $owners = implode(', ', array_map(fn (string $schema) => 'upper(' . $this->quoteString($schema) . ')', $schemas));
+
+            return "select table_name from all_tables where upper(owner) in ({$owners}) and secondary = 'N' order by table_name";
+        }
+
+        return "select table_name from user_tables where secondary = 'N' order by table_name";
+    }
+
+    /**
+     * Compile the query to determine the views.
+     */
+    public function compileViews(?string $schema = null): string
+    {
+        $ownerCondition = ! empty($schema)
+            ? 'upper(owner) = upper(' . $this->quoteString($schema) . ')'
+            : 'owner = user';
+
+        return 'select lower(view_name) as "name", lower(owner) as "schema", text as "definition" '
+            . "from all_views where {$ownerCondition} order by view_name";
+    }
+
+    /**
+     * Compile the SQL needed to retrieve all view names.
+     */
+    public function compileGetAllViews(array $schemas = []): string
+    {
+        if (! empty($schemas)) {
+            $owners = implode(', ', array_map(fn (string $schema) => 'upper(' . $this->quoteString($schema) . ')', $schemas));
+
+            return "select view_name from all_views where upper(owner) in ({$owners}) order by view_name";
+        }
+
+        return 'select view_name from user_views order by view_name';
+    }
+
+    /**
+     * Compile the SQL needed to drop all views.
+     */
+    public function compileDropAllViews(array $views = []): string
+    {
+        if (! empty($views)) {
+            $statements = array_map(
+                fn (string $view) => "EXECUTE IMMEDIATE 'DROP VIEW ' || '\"' || upper(" . $this->quoteString($view) . ") || '\"';",
+                $views
+            );
+
+            return 'BEGIN ' . implode(' ', $statements) . ' END;';
+        }
+
+        return "BEGIN FOR v IN (SELECT view_name FROM user_views) LOOP EXECUTE IMMEDIATE ('DROP VIEW \"' || v.view_name || '\"'); END LOOP; END;";
+    }
+
+    /**
+     * Compile the SQL needed to drop all user-defined types.
+     */
+    public function compileDropAllTypes(array $types = []): string
+    {
+        if (! empty($types)) {
+            $statements = array_map(
+                fn (string $type) => "EXECUTE IMMEDIATE 'DROP TYPE ' || '\"' || upper(" . $this->quoteString($type) . ") || '\" FORCE';",
+                $types
+            );
+
+            return 'BEGIN ' . implode(' ', $statements) . ' END;';
+        }
+
+        return "BEGIN FOR t IN (SELECT type_name FROM user_types) LOOP EXECUTE IMMEDIATE ('DROP TYPE \"' || t.type_name || '\" FORCE'); END LOOP; END;";
+    }
+
+    /**
+     * Compile the query to determine the columns for all tables in a schema.
+     */
+    public function compileColumns(): string
+    {
+        return 'select t.owner as table_schema, t.table_name as table_name, t.column_name as column_name, '
+            . 't.column_id as ordinal_position, t.data_default as column_default, t.nullable as is_nullable, '
+            . 't.data_type as data_type, c.comments as column_comment '
+            . 'from all_tab_cols t '
+            . 'left join all_col_comments c on t.owner = c.owner and t.table_name = c.table_name and t.column_name = c.column_name '
+            . "where upper(t.owner) = upper(?) and t.hidden_column = 'NO' "
+            . 'order by t.table_name, t.column_id';
+    }
+
+    /**
+     * Compile the query to determine the indexes for a table.
+     */
+    public function compileIndexes(string $schema, string $table): string
+    {
+        return sprintf(
+            'select lower(i.index_name) as "name", '
+            . "listagg(lower(ic.column_name), ',') within group (order by ic.column_position) as \"columns\", "
+            . 'lower(i.index_type) as "type", '
+            . "case when i.uniqueness = 'UNIQUE' then 1 else 0 end as \"unique\", "
+            . "case when c.constraint_type = 'P' then 1 else 0 end as \"primary\" "
+            . 'from all_indexes i '
+            . 'join all_ind_columns ic on i.owner = ic.index_owner and i.index_name = ic.index_name '
+            . "left join all_constraints c on i.owner = c.owner and i.table_name = c.table_name and i.index_name = c.index_name and c.constraint_type = 'P' "
+            . 'where upper(i.table_owner) = upper(%s) and upper(i.table_name) = upper(%s) '
+            . 'group by i.index_name, i.index_type, i.uniqueness, c.constraint_type '
+            . 'order by i.index_name',
+            $this->quoteString($schema),
+            $this->quoteString($table)
+        );
+    }
+
+    /**
+     * Compile the query to determine the foreign keys for a table.
+     */
+    public function compileForeignKeys(string $schema, string $table): string
+    {
+        return sprintf(
+            'select lower(c.constraint_name) as "name", '
+            . "listagg(lower(cc.column_name), ',') within group (order by cc.position) as \"columns\", "
+            . 'lower(r.owner) as "foreign_schema", '
+            . 'lower(r.table_name) as "foreign_table", '
+            . "listagg(lower(rc.column_name), ',') within group (order by rc.position) as \"foreign_columns\", "
+            . 'null as "on_update", '
+            . 'lower(c.delete_rule) as "on_delete" '
+            . 'from all_constraints c '
+            . 'join all_cons_columns cc on c.owner = cc.owner and c.constraint_name = cc.constraint_name '
+            . 'join all_constraints r on c.r_owner = r.owner and c.r_constraint_name = r.constraint_name '
+            . 'join all_cons_columns rc on r.owner = rc.owner and r.constraint_name = rc.constraint_name and cc.position = rc.position '
+            . "where c.constraint_type = 'R' and upper(c.owner) = upper(%s) and upper(c.table_name) = upper(%s) "
+            . 'group by c.constraint_name, r.owner, r.table_name, c.delete_rule '
+            . 'order by c.constraint_name',
+            $this->quoteString($schema),
+            $this->quoteString($table)
+        );
+    }
+
+    /**
+     * Compile the SQL statement to enable foreign key constraints.
+     */
+    public function compileEnableForeignKeyConstraints(): string
+    {
+        return "BEGIN FOR c IN (SELECT table_name, constraint_name FROM user_constraints WHERE constraint_type = 'R' AND status = 'DISABLED') LOOP EXECUTE IMMEDIATE 'ALTER TABLE \"' || c.table_name || '\" ENABLE CONSTRAINT \"' || c.constraint_name || '\"'; END LOOP; END;";
+    }
+
+    /**
+     * Compile the SQL statement to disable foreign key constraints.
+     */
+    public function compileDisableForeignKeyConstraints(): string
+    {
+        return "BEGIN FOR c IN (SELECT table_name, constraint_name FROM user_constraints WHERE constraint_type = 'R' AND status = 'ENABLED') LOOP EXECUTE IMMEDIATE 'ALTER TABLE \"' || c.table_name || '\" DISABLE CONSTRAINT \"' || c.constraint_name || '\"'; END LOOP; END;";
+    }
+
     public function compileAutoIncrementStartingValues(Blueprint $blueprint): array
     {
         return collect($blueprint->autoIncrementingStartingValues())->map(function ($value, $column) use ($blueprint) {
@@ -250,11 +362,6 @@ class OracleGrammar extends Grammar
 
     /**
      * Compile the query to determine the list of columns.
-     *
-     * @param string $database
-     * @param string $table
-     *
-     * @return string
      */
     public function compileColumnExists(string $database, string $table): string
     {
@@ -263,30 +370,20 @@ class OracleGrammar extends Grammar
 
     /**
      * Compile an add column command.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     * @param \Hyperf\Support\Fluent $command
-     *
-     * @return string
      */
     public function compileAdd(Blueprint $blueprint, Fluent $command): string
     {
         $columns = implode(', ', $this->getColumns($blueprint));
 
-        $sql = 'alter table ' . $this->wrapTable($blueprint) . " add ( $columns";
+        $sql = 'alter table ' . $this->wrapTable($blueprint) . " add ( {$columns}";
 
-        $sql .= (string) $this->addPrimaryKeys($blueprint);
+        $sql .= $this->addPrimaryKeys($blueprint);
 
         return $sql .= ' )';
     }
 
     /**
      * Compile a primary key command.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     * @param \Hyperf\Support\Fluent $command
-     *
-     * @return string
      */
     public function compilePrimary(Blueprint $blueprint, Fluent $command): string
     {
@@ -305,11 +402,6 @@ class OracleGrammar extends Grammar
 
     /**
      * Compile a foreign key command.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     * @param \Hyperf\Support\Fluent $command
-     *
-     * @return string
      */
     public function compileForeign(Blueprint $blueprint, Fluent $command): string
     {
@@ -346,11 +438,6 @@ class OracleGrammar extends Grammar
 
     /**
      * Compile a unique key command.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     * @param \Hyperf\Support\Fluent $command
-     *
-     * @return string
      */
     public function compileUnique(Blueprint $blueprint, Fluent $command): string
     {
@@ -359,11 +446,6 @@ class OracleGrammar extends Grammar
 
     /**
      * Compile a plain index key command.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     * @param \Hyperf\Support\Fluent $command
-     *
-     * @return string
      */
     public function compileIndex(Blueprint $blueprint, Fluent $command): string
     {
@@ -372,11 +454,6 @@ class OracleGrammar extends Grammar
 
     /**
      * Compile a drop table command.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     * @param \Hyperf\Support\Fluent $command
-     *
-     * @return string
      */
     public function compileDrop(Blueprint $blueprint, Fluent $command): string
     {
@@ -385,8 +462,6 @@ class OracleGrammar extends Grammar
 
     /**
      * Compile the SQL needed to drop all tables.
-     *
-     * @return string
      */
     public function compileDropAllTables(): string
     {
@@ -413,11 +488,6 @@ class OracleGrammar extends Grammar
 
     /**
      * Compile a drop table (if exists) command.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     * @param \Hyperf\Support\Fluent $command
-     *
-     * @return string
      */
     public function compileDropIfExists(Blueprint $blueprint, Fluent $command): string
     {
@@ -425,20 +495,17 @@ class OracleGrammar extends Grammar
 
         return "declare c int;
             begin
-               select count(*) into c from user_tables where table_name = upper('$table');
-                  execute immediate 'drop table $table';
+               select count(*) into c from user_tables where table_name = upper('{$table}');
+               if c > 0 then
+                  execute immediate 'drop table {$table}';
+               end if;
             end;";
     }
 
     /**
      * Compile a drop column command.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     * @param \Hyperf\Support\Fluent $command
-     *
-     * @return string
      */
-    public function compileDropColumn(Blueprint $blueprint, Fluent $command)
+    public function compileDropColumn(Blueprint $blueprint, Fluent $command): string
     {
         $columns = $this->wrapArray($command->columns);
 
@@ -449,548 +516,44 @@ class OracleGrammar extends Grammar
 
     /**
      * Compile a drop primary key command.
-     *
-     * @return string
      */
-    public function compileDropPrimary(Blueprint $blueprint, Fluent $command)
+    public function compileDropPrimary(Blueprint $blueprint, Fluent $command): string
     {
         return $this->dropConstraint($blueprint, $command, 'primary');
     }
 
     /**
      * Compile a drop unique key command.
-     *
-     * @return string
      */
-    public function compileDropUnique(Blueprint $blueprint, Fluent $command)
+    public function compileDropUnique(Blueprint $blueprint, Fluent $command): string
     {
         return $this->dropConstraint($blueprint, $command, 'unique');
     }
 
     /**
      * Compile a drop index command.
-     *
-     * @return string
      */
-    public function compileDropIndex(Blueprint $blueprint, Fluent $command)
+    public function compileDropIndex(Blueprint $blueprint, Fluent $command): string
     {
         return $this->dropConstraint($blueprint, $command, 'index');
     }
 
     /**
      * Compile a drop foreign key command.
-     *
-     * @return string
      */
-    public function compileDropForeign(Blueprint $blueprint, Fluent $command)
+    public function compileDropForeign(Blueprint $blueprint, Fluent $command): string
     {
         return $this->dropConstraint($blueprint, $command, 'foreign');
     }
 
     /**
      * Compile a rename table command.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     * @param \Hyperf\Support\Fluent $command
-     *
-     * @return string
      */
-    public function compileRename(Blueprint $blueprint, Fluent $command)
+    public function compileRename(Blueprint $blueprint, Fluent $command): string
     {
         $from = $this->wrapTable($blueprint);
 
         return "alter table {$from} rename to " . $this->wrapTable($command->to);
-    }
-
-    /**
-     * Get the primary key syntax for a table creation statement.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     *
-     * @return string
-     */
-    protected function addPrimaryKeys(Blueprint $blueprint): string
-    {
-        $primary = $this->getCommandByName($blueprint, 'primary');
-
-        if (! is_null($primary)) {
-            $columns = $this->columnize($primary->columns);
-
-            return ", constraint {$primary->index} primary key ( {$columns} )";
-        }
-
-        return '';
-    }
-
-    /**
-     * Compile the blueprint's column definitions.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     *
-     * @return array
-     */
-    protected function getColumns(Blueprint $blueprint): array
-    {
-        $columns = [];
-
-        foreach ($blueprint->getAddedColumns() as $column) {
-            // Each of the column types have their own compiler functions which are tasked
-            // with turning the column definition into its SQL format for this platform
-            // used by the connection. The column's modifiers are compiled and added.
-            $sql = $this->wrap($column) . ' ' . $this->getType($column);
-
-            $columns[] = $this->addModifiers($sql, $blueprint, $column);
-        }
-
-        return $columns;
-    }
-
-    /**
-     * Get the foreign key syntax for a table creation statement.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     *
-     * @return string
-     */
-    protected function addForeignKeys(Blueprint $blueprint): string
-    {
-        $sql = '';
-
-        $foreigns = $this->getCommandsByName($blueprint, 'foreign');
-
-        // Once we have all the foreign key commands for the table creation statement
-        // we'll loop through each of them and add them to the create table SQL we
-        // are building
-        foreach ($foreigns as $foreign) {
-            $on = $this->wrapTable($foreign->on);
-
-            $columns = $this->columnize($foreign->columns);
-
-            $onColumns = $this->columnize((array) $foreign->references);
-
-            $sql .= ", constraint {$foreign->index} foreign key ( {$columns} ) references {$on} ( {$onColumns} )";
-
-            // Once we have the basic foreign key creation statement constructed we can
-            // build out the syntax for what should happen on an update or delete of
-            // the affected columns, which will get something like "cascade", etc.
-            if (! is_null($foreign->onDelete)) {
-                $sql .= " on delete {$foreign->onDelete}";
-            }
-        }
-
-        return $sql;
-    }
-
-    /**
-     * Create the column definition for a char type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeChar(Fluent $column)
-    {
-        return "char({$column->length})";
-    }
-
-    /**
-     * Create the column definition for a string type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeString(Fluent $column)
-    {
-        return "varchar2({$column->length})";
-    }
-
-    /**
-     * Create column definition for a nvarchar type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeNvarchar2(Fluent $column)
-    {
-        return "nvarchar2({$column->length})";
-    }
-
-    /**
-     * Create the column definition for a text type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeText(Fluent $column)
-    {
-        return 'clob';
-    }
-
-    /**
-     * Create the column definition for a medium text type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeMediumText(Fluent $column)
-    {
-        return 'clob';
-    }
-
-    /**
-     * Create the column definition for a long text type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeLongText(Fluent $column)
-    {
-        return 'clob';
-    }
-
-    /**
-     * Create the column definition for a integer type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeInteger(Fluent $column)
-    {
-        $length = ($column->length) ? $column->length : 10;
-
-        return "number({$length},0)";
-    }
-
-    /**
-     * Create the column definition for a integer type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeBigInteger(Fluent $column)
-    {
-        $length = ($column->length) ? $column->length : 19;
-
-        return "number({$length},0)";
-    }
-
-    /**
-     * Create the column definition for a medium integer type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeMediumInteger(Fluent $column)
-    {
-        $length = ($column->length) ? $column->length : 7;
-
-        return "number({$length},0)";
-    }
-
-    /**
-     * Create the column definition for a small integer type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeSmallInteger(Fluent $column)
-    {
-        $length = ($column->length) ? $column->length : 5;
-
-        return "number({$length},0)";
-    }
-
-    /**
-     * Create the column definition for a tiny integer type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeTinyInteger(Fluent $column)
-    {
-        $length = ($column->length) ? $column->length : 3;
-
-        return "number({$length},0)";
-    }
-
-    /**
-     * Create the column definition for a float type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeFloat(Fluent $column)
-    {
-        return "number({$column->total}, {$column->places})";
-    }
-
-    /**
-     * Create the column definition for a double type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeDouble(Fluent $column)
-    {
-        return "number({$column->total}, {$column->places})";
-    }
-
-    /**
-     * Create the column definition for a decimal type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeDecimal(Fluent $column)
-    {
-        return "number({$column->total}, {$column->places})";
-    }
-
-    /**
-     * Create the column definition for a boolean type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeBoolean(Fluent $column)
-    {
-        return 'char(1)';
-    }
-
-    /**
-     * Create the column definition for a enum type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeEnum(Fluent $column)
-    {
-        $length = ($column->length) ? $column->length : 255;
-
-        return "varchar2({$length})";
-    }
-
-    /**
-     * Create the column definition for a date type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeDate(Fluent $column)
-    {
-        return 'date';
-    }
-
-    /**
-     * Create the column definition for a date-time type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeDateTime(Fluent $column)
-    {
-        return 'date';
-    }
-
-    /**
-     * Create the column definition for a time type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeTime(Fluent $column)
-    {
-        return 'date';
-    }
-
-    /**
-     * Create the column definition for a timestamp type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeTimestamp(Fluent $column)
-    {
-        return 'timestamp';
-    }
-
-    /**
-     * Create the column definition for a timestamp type with timezone.
-     *
-     * @param Fluent $column
-     *
-     * @return string
-     */
-    protected function typeTimestampTz(Fluent $column)
-    {
-        return 'timestamp with time zone';
-    }
-
-    /**
-     * Create the column definition for a binary type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeBinary(Fluent $column)
-    {
-        return 'blob';
-    }
-
-    /**
-     * Create the column definition for a uuid type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeUuid(Fluent $column)
-    {
-        return 'char(36)';
-    }
-
-    /**
-     * Create the column definition for an IP address type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeIpAddress(Fluent $column)
-    {
-        return 'varchar(45)';
-    }
-
-    /**
-     * Create the column definition for a MAC address type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeMacAddress(Fluent $column)
-    {
-        return 'varchar(17)';
-    }
-
-    /**
-     * Create the column definition for a json type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeJson(Fluent $column)
-    {
-        return 'clob';
-    }
-
-    /**
-     * Create the column definition for a jsonb type.
-     *
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function typeJsonb(Fluent $column)
-    {
-        return 'clob';
-    }
-
-    /**
-     * Get the SQL for a nullable column modifier.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function modifyNullable(Blueprint $blueprint, Fluent $column)
-    {
-        // check if field is declared as enum
-        $enum = '';
-        if (count((array) $column->allowed)) {
-            $columnName = $this->wrapValue($column->name);
-            $enum = " check ({$columnName} in ('" . implode("', '", $column->allowed) . "'))";
-        }
-
-        $null = $column->nullable ? ' null' : ' not null';
-        $null .= $enum;
-
-        if (! is_null($column->default)) {
-            return ' default ' . $this->getDefaultValue($column->default) . $null;
-        }
-
-        return $null;
-    }
-
-    /**
-     * Get the SQL for a default column modifier.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string
-     */
-    protected function modifyDefault(Blueprint $blueprint, Fluent $column)
-    {
-        // implemented @modifyNullable
-        return '';
-    }
-
-    /**
-     * Get the SQL for an auto-increment column modifier.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     * @param \Hyperf\Support\Fluent $column
-     *
-     * @return string|null
-     */
-    protected function modifyIncrement(Blueprint $blueprint, Fluent $column)
-    {
-        if (in_array($column->type, $this->serials, true) && $column->autoIncrement) {
-            $blueprint->primary($column->name);
-        }
-    }
-
-    /**
-     * @param Blueprint $blueprint
-     * @param Fluent $command
-     * @param string $type
-     *
-     * @return string
-     */
-    private function dropConstraint(Blueprint $blueprint, Fluent $command, $type)
-    {
-        $table = $this->wrapTable($blueprint);
-
-        $index = substr($command->index, 0, $this->getMaxLength());
-
-        if ($type === 'index') {
-            return "drop index {$index}";
-        }
-
-        return "alter table {$table} drop constraint {$index}";
     }
 
     public function compileColumnListing(): string
@@ -1085,5 +648,275 @@ class OracleGrammar extends Grammar
                 and upper(t.table_name) = upper(?)
             order by
                 t.column_id";
+    }
+
+    /**
+     * Get the primary key syntax for a table creation statement.
+     */
+    protected function addPrimaryKeys(Blueprint $blueprint): string
+    {
+        $primary = $this->getCommandByName($blueprint, 'primary');
+
+        if (! is_null($primary)) {
+            $columns = $this->columnize($primary->columns);
+
+            return ", constraint {$primary->index} primary key ( {$columns} )";
+        }
+
+        return '';
+    }
+
+    /**
+     * Compile the blueprint's column definitions.
+     */
+    protected function getColumns(Blueprint $blueprint): array
+    {
+        $columns = [];
+
+        foreach ($blueprint->getAddedColumns() as $column) {
+            // Each of the column types have their own compiler functions which are tasked
+            // with turning the column definition into its SQL format for this platform
+            // used by the connection. The column's modifiers are compiled and added.
+            $sql = $this->wrap($column) . ' ' . $this->getType($column);
+
+            $columns[] = $this->addModifiers($sql, $blueprint, $column);
+        }
+
+        return $columns;
+    }
+
+    /**
+     * Get the foreign key syntax for a table creation statement.
+     */
+    protected function addForeignKeys(Blueprint $blueprint): string
+    {
+        $sql = '';
+
+        $foreigns = $this->getCommandsByName($blueprint, 'foreign');
+
+        // Once we have all the foreign key commands for the table creation statement
+        // we'll loop through each of them and add them to the create table SQL we
+        // are building
+        foreach ($foreigns as $foreign) {
+            $on = $this->wrapTable($foreign->on);
+
+            $columns = $this->columnize($foreign->columns);
+
+            $onColumns = $this->columnize((array) $foreign->references);
+
+            $sql .= ", constraint {$foreign->index} foreign key ( {$columns} ) references {$on} ( {$onColumns} )";
+
+            // Once we have the basic foreign key creation statement constructed we can
+            // build out the syntax for what should happen on an update or delete of
+            // the affected columns, which will get something like "cascade", etc.
+            if (! is_null($foreign->onDelete)) {
+                $sql .= " on delete {$foreign->onDelete}";
+            }
+        }
+
+        return $sql;
+    }
+
+    protected function typeChar(Fluent $column): string
+    {
+        return "char({$column->length})";
+    }
+
+    protected function typeString(Fluent $column): string
+    {
+        return "varchar2({$column->length})";
+    }
+
+    protected function typeNvarchar2(Fluent $column): string
+    {
+        return "nvarchar2({$column->length})";
+    }
+
+    protected function typeText(Fluent $column): string
+    {
+        return 'clob';
+    }
+
+    protected function typeMediumText(Fluent $column): string
+    {
+        return 'clob';
+    }
+
+    protected function typeLongText(Fluent $column): string
+    {
+        return 'clob';
+    }
+
+    protected function typeInteger(Fluent $column): string
+    {
+        $length = $column->length ?: 10;
+
+        return "number({$length},0)";
+    }
+
+    protected function typeBigInteger(Fluent $column): string
+    {
+        $length = $column->length ?: 19;
+
+        return "number({$length},0)";
+    }
+
+    protected function typeMediumInteger(Fluent $column): string
+    {
+        $length = $column->length ?: 7;
+
+        return "number({$length},0)";
+    }
+
+    protected function typeSmallInteger(Fluent $column): string
+    {
+        $length = $column->length ?: 5;
+
+        return "number({$length},0)";
+    }
+
+    protected function typeTinyInteger(Fluent $column): string
+    {
+        $length = $column->length ?: 3;
+
+        return "number({$length},0)";
+    }
+
+    protected function typeFloat(Fluent $column): string
+    {
+        return "number({$column->total}, {$column->places})";
+    }
+
+    protected function typeDouble(Fluent $column): string
+    {
+        return "number({$column->total}, {$column->places})";
+    }
+
+    protected function typeDecimal(Fluent $column): string
+    {
+        return "number({$column->total}, {$column->places})";
+    }
+
+    protected function typeBoolean(Fluent $column): string
+    {
+        return 'char(1)';
+    }
+
+    protected function typeEnum(Fluent $column): string
+    {
+        $length = $column->length ?: 255;
+
+        return "varchar2({$length})";
+    }
+
+    protected function typeDate(Fluent $column): string
+    {
+        return 'date';
+    }
+
+    protected function typeDateTime(Fluent $column): string
+    {
+        return 'date';
+    }
+
+    protected function typeTime(Fluent $column): string
+    {
+        return 'date';
+    }
+
+    protected function typeTimestamp(Fluent $column): string
+    {
+        return 'timestamp';
+    }
+
+    protected function typeTimestampTz(Fluent $column): string
+    {
+        return 'timestamp with time zone';
+    }
+
+    protected function typeBinary(Fluent $column): string
+    {
+        return 'blob';
+    }
+
+    protected function typeUuid(Fluent $column): string
+    {
+        return 'char(36)';
+    }
+
+    protected function typeIpAddress(Fluent $column): string
+    {
+        return 'varchar(45)';
+    }
+
+    protected function typeMacAddress(Fluent $column): string
+    {
+        return 'varchar(17)';
+    }
+
+    protected function typeJson(Fluent $column): string
+    {
+        return 'clob';
+    }
+
+    protected function typeJsonb(Fluent $column): string
+    {
+        return 'clob';
+    }
+
+    /**
+     * Get the SQL for a nullable column modifier.
+     */
+    protected function modifyNullable(Blueprint $blueprint, Fluent $column): string
+    {
+        // check if field is declared as enum
+        $enum = '';
+        if (count((array) $column->allowed) > 0) {
+            $columnName = $this->wrapValue($column->name);
+            $enum = " check ({$columnName} in ('" . implode("', '", $column->allowed) . "'))";
+        }
+
+        $null = $column->nullable ? ' null' : ' not null';
+        $null .= $enum;
+
+        if (! is_null($column->default)) {
+            return ' default ' . $this->getDefaultValue($column->default) . $null;
+        }
+
+        return $null;
+    }
+
+    /**
+     * Get the SQL for a default column modifier.
+     */
+    protected function modifyDefault(Blueprint $blueprint, Fluent $column): string
+    {
+        // implemented @modifyNullable
+        return '';
+    }
+
+    /**
+     * Get the SQL for an auto-increment column modifier.
+     */
+    protected function modifyIncrement(Blueprint $blueprint, Fluent $column): ?string
+    {
+        if (in_array($column->type, $this->serials, true) && $column->autoIncrement) {
+            $blueprint->primary($column->name);
+        }
+
+        return null;
+    }
+
+    private function dropConstraint(Blueprint $blueprint, Fluent $command, string $type): string
+    {
+        $table = $this->wrapTable($blueprint);
+
+        $index = substr((string) $command->index, 0, $this->getMaxLength());
+
+        if ($type === 'index') {
+            return "drop index {$index}";
+        }
+
+        return "alter table {$table} drop constraint {$index}";
     }
 }

@@ -6,26 +6,21 @@ namespace Hyperf\Database\Oracle\Schema;
 
 use Closure;
 use Hyperf\Database\Connection;
-use Hyperf\Database\PgSQL\Query\Processors\PostgresProcessor;
+use Hyperf\Database\Oracle\Query\Processors\OracleProcessor;
+use Hyperf\Database\Oracle\Schema\Grammars\OracleGrammar;
 use Hyperf\Database\Schema\Builder;
 
 use function Hyperf\Collection\head;
 
+/**
+ * @property OracleGrammar $grammar
+ */
 class OracleBuilder extends Builder
 {
-    /**
-     * @var OracleAutoIncrementHelper
-     */
     protected OracleAutoIncrementHelper $helper;
 
-    /**
-     * @var OraclePreferences
-     */
-    protected $ctxPreferences;
+    protected OraclePreferences $ctxPreferences;
 
-    /**
-     * @param Connection $connection
-     */
     public function __construct(Connection $connection)
     {
         parent::__construct($connection);
@@ -55,10 +50,6 @@ class OracleBuilder extends Builder
 
     /**
      * Create a database in the schema.
-     *
-     * @param string $name
-     *
-     * @return bool
      */
     public function createDatabase(string $name): bool
     {
@@ -69,8 +60,6 @@ class OracleBuilder extends Builder
      * Indicate that the table should be dropped if it exists.
      *
      * @param string $table
-     *
-     * @return void
      */
     public function dropIfExists($table): void
     {
@@ -100,10 +89,53 @@ class OracleBuilder extends Builder
 
         $table = $this->connection->getTablePrefix() . $table;
 
-        return count($this->connection->select(
+        return count($this->connection->selectFromWriteConnection(
             $this->grammar->compileTableExists(),
             [$schema, $table]
         )) > 0;
+    }
+
+    /**
+     * Get the tables that belong to the database.
+     */
+    public function getTables(): array
+    {
+        return $this->connection->getPostProcessor()->processTables(
+            $this->connection->selectFromWriteConnection(
+                $this->grammar->compileTables($this->getDefaultSchema())
+            )
+        );
+    }
+
+    /**
+     * Get the views that belong to the database.
+     */
+    public function getViews(): array
+    {
+        return $this->connection->getPostProcessor()->processViews(
+            $this->connection->selectFromWriteConnection(
+                $this->grammar->compileViews($this->getDefaultSchema())
+            )
+        );
+    }
+
+    /**
+     * Determine if the given view exists.
+     */
+    public function hasView(string $view): bool
+    {
+        [$schema, $view] = $this->parseSchemaAndTable($view);
+
+        $view = $this->connection->getTablePrefix() . $view;
+
+        foreach ($this->getViews() as $value) {
+            $schemaMatches = empty($value['schema']) || strtolower($schema) === strtolower((string) $value['schema']);
+            if (strtolower($view) === strtolower((string) $value['name']) && $schemaMatches) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -111,12 +143,10 @@ class OracleBuilder extends Builder
      */
     public function dropAllTables(): void
     {
-        $tables = [];
-        
         $this->ctxPreferences->dropAllPreferences();
 
         $this->connection->statement(
-            $this->grammar->compileDropAllTables($tables)
+            $this->grammar->compileDropAllTables()
         );
     }
 
@@ -145,7 +175,7 @@ class OracleBuilder extends Builder
     /**
      * Drop all types from the database.
      */
-    public function dropAllTypes()
+    public function dropAllTypes(): void
     {
         $types = [];
 
@@ -170,7 +200,7 @@ class OracleBuilder extends Builder
     public function getAllTables(): array
     {
         return $this->connection->select(
-            $this->grammar->compileGetAllTables((array) $this->connection->getConfig('schema'))
+            $this->grammar->compileGetAllTables($this->getSchemas())
         );
     }
 
@@ -179,23 +209,30 @@ class OracleBuilder extends Builder
      */
     public function getAllViews(): array
     {
-        return [];
-        // return $this->connection->select(
-        //     $this->grammar->compileGetAllViews((array) $this->connection->getConfig('schema'))
-        // );
+        return $this->connection->select(
+            $this->grammar->compileGetAllViews($this->getSchemas())
+        );
     }
 
     /**
      * Get all of the type names for the database.
-     *
-     * @return array
      */
-    public function getAllTypes()
+    public function getAllTypes(): array
     {
         return [];
-        // return $this->connection->select(
-        //     $this->grammar->compileGetAllTypes()
-        // );
+    }
+
+    /**
+     * Get the columns for the current schema.
+     */
+    public function getColumns(): array
+    {
+        $results = $this->connection->selectFromWriteConnection(
+            $this->grammar->compileColumns(),
+            [$this->getDefaultSchema()]
+        );
+
+        return $this->connection->getPostProcessor()->processColumns($results);
     }
 
     /**
@@ -207,13 +244,11 @@ class OracleBuilder extends Builder
     {
         [$schema, $table] = $this->parseSchemaAndTable($table);
 
-        $databaseName = $this->connection->getDatabaseName();
-
         $table = $this->connection->getTablePrefix() . $table;
 
-        $results = $this->connection->select(
+        $results = $this->connection->selectFromWriteConnection(
             $this->grammar->compileColumnListing(),
-            [$databaseName, $schema, $table]
+            [$schema, $table]
         );
 
         return $this->connection->getPostProcessor()->processColumnListing($results);
@@ -221,29 +256,66 @@ class OracleBuilder extends Builder
 
     /**
      * Get the column type listing for a given table.
-     *
-     * @param string $table
-     *
-     * @return array
      */
-    public function getColumnTypeListing($table)
+    public function getColumnTypeListing(string $table, ?string $database = null): array
     {
         [$schema, $table] = $this->parseSchemaAndTable($table);
+        $owner = $database ?: $schema;
         $table = $this->connection->getTablePrefix() . $table;
 
         $results = $this->connection->select(
             $this->grammar->compileColumnListing(),
-            [$this->connection->getDatabaseName(), $table]
+            [$owner, $table]
         );
-        return array_map(function ($result) {
-            $result = (array) $result;
-            $result['data_type'] = $result['mysql_data_type'];
-            $result['type_name'] = $result['mysql_type_name'];
+
+        /** @var OracleProcessor $processor */
+        $processor = $this->connection->getPostProcessor();
+
+        return array_map(static function (array $result): array {
+            if (isset($result['mysql_data_type'])) {
+                $result['data_type'] = $result['mysql_data_type'];
+            }
+            if (isset($result['mysql_type_name'])) {
+                $result['type_name'] = $result['mysql_type_name'];
+            }
+
             return $result;
-        }, $results);
+        }, $processor->processListing($results));
     }
 
-    protected function createBlueprint($table, ?Closure $callback = null)
+    /**
+     * Get the indexes for a given table.
+     */
+    public function getIndexes(string $table): array
+    {
+        [$schema, $table] = $this->parseSchemaAndTable($table);
+
+        $table = $this->connection->getTablePrefix() . $table;
+
+        return $this->connection->getPostProcessor()->processIndexes(
+            $this->connection->selectFromWriteConnection(
+                $this->grammar->compileIndexes($schema, $table)
+            )
+        );
+    }
+
+    /**
+     * Get the foreign keys for a given table.
+     */
+    public function getForeignKeys(string $table): array
+    {
+        [$schema, $table] = $this->parseSchemaAndTable($table);
+
+        $table = $this->connection->getTablePrefix() . $table;
+
+        return $this->connection->getPostProcessor()->processForeignKeys(
+            $this->connection->selectFromWriteConnection(
+                $this->grammar->compileForeignKeys($schema, $table)
+            )
+        );
+    }
+
+    protected function createBlueprint($table, ?Closure $callback = null): OracleBlueprint
     {
         $blueprint = new OracleBlueprint($table, $callback);
         $blueprint->setTablePrefix($this->connection->getTablePrefix());
@@ -253,24 +325,58 @@ class OracleBuilder extends Builder
     }
 
     /**
-     * Parse the table name and extract the schema and table.
-     *
-     * @param string $table
-     *
-     * @return array
+     * Get the configured schemas for the connection.
      */
-    protected function parseSchemaAndTable($table)
+    protected function getSchemas(): array
     {
-        $table = explode('.', $table);
+        $schemas = array_filter((array) $this->connection->getConfig('schema'));
 
-        if (is_array($schema = $this->connection->getConfig('schema'))) {
-            if (in_array($table[0], $schema, true)) {
-                return [array_shift($table), implode('.', $table)];
-            }
+        if (! empty($schemas)) {
+            return array_values($schemas);
+        }
 
+        $default = $this->getDefaultSchema();
+
+        return $default !== '' ? [$default] : [];
+    }
+
+    /**
+     * Resolve the default Oracle owner/schema name from configuration.
+     */
+    protected function getDefaultSchema(): string
+    {
+        $schema = $this->connection->getConfig('schema');
+        if (is_array($schema)) {
             $schema = head($schema);
         }
 
-        return [$schema ?: 'public', implode('.', $table)];
+        if (is_string($schema) && $schema !== '') {
+            return $schema;
+        }
+
+        foreach (['prefix_schema', 'username', 'database'] as $key) {
+            $value = $this->connection->getConfig($key);
+            if (is_string($value) && $value !== '') {
+                return $value;
+            }
+        }
+
+        return (string) $this->connection->getDatabaseName();
+    }
+
+    /**
+     * Parse the table name and extract the schema and table.
+     *
+     * @param string $table
+     */
+    protected function parseSchemaAndTable($table): array
+    {
+        $parts = explode('.', $table);
+
+        if (count($parts) > 1) {
+            return [array_shift($parts), implode('.', $parts)];
+        }
+
+        return [$this->getDefaultSchema(), $table];
     }
 }

@@ -4,26 +4,21 @@ declare(strict_types=1);
 
 namespace Hyperf\Database\Oracle\Schema;
 
+use Hyperf\Database\Connection;
+
 class Trigger
 {
-    protected $connection;
+    protected Connection $connection;
 
-    public function __construct($connection)
+    public function __construct(Connection $connection)
     {
         $this->connection = $connection;
     }
 
     /**
-     * Function to create auto increment trigger for a table.
-     *
-     * @param string $table
-     * @param string $column
-     * @param string $triggerName
-     * @param string $sequenceName
-     *
-     * @return bool
+     * Create auto increment trigger for a table.
      */
-    public function autoIncrement($table, $column, $triggerName, $sequenceName)
+    public function autoIncrement(string $table, string $column, string $triggerName, string $sequenceName): bool
     {
         if (! ($table && $column && $triggerName && $sequenceName)) {
             return false;
@@ -40,7 +35,7 @@ class Trigger
         $column = $this->wrapValue($column);
 
         return $this->connection->statement("
-            create trigger $triggerName
+            create trigger {$triggerName}
             before insert on {$table}
             for each row
                 begin
@@ -51,13 +46,9 @@ class Trigger
     }
 
     /**
-     * Function to safely drop trigger db object.
-     *
-     * @param string $name
-     *
-     * @return bool
+     * Safely drop trigger db object.
      */
-    public function drop($name)
+    public function drop(string $name): bool
     {
         if (! $name) {
             return false;
@@ -76,15 +67,9 @@ class Trigger
 
     /**
      * Wrap value if reserved word.
-     *
-     * @param string $value
-     *
-     * @return string
      */
-    protected function wrapValue($value)
+    protected function wrapValue(string $value): string
     {
-        $value = strtoupper($value);
-
-        return $value;
+        return strtoupper($value);
     }
 }

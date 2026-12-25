@@ -1,0 +1,87 @@
+name: Oracle Integration
+
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/Integration/**'
+      - 'composer.json'
+      - '.github/workflows/integration.yml'
+  push:
+    branches:
+      - main
+      - master
+      - '3.2'
+    paths:
+      - 'src/**'
+      - 'tests/Integration/**'
+      - 'composer.json'
+      - '.github/workflows/integration.yml'
+  workflow_dispatch:
+
+jobs:
+  oracle-integration:
+    name: Integration PHP ${{ matrix.php-version }} (Oracle 23 Free)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      oracle:
+        image: gvenzl/oracle-free:23-slim-faststart
+        ports:
+          - 1521:1521
+        env:
+          ORACLE_RANDOM_PASSWORD: true
+          APP_USER: hyperf
+          APP_USER_PASSWORD: hyperf_password
+        options: >-
+          --health-cmd="healthcheck.sh"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=30
+          --health-start-period=20s
+
+    strategy:
+      matrix:
+        php-version:
+          - '8.2'
+          - '8.4'
+      fail-fast: false
+
+    env:
+      ORACLE_TEST_ENABLE: '1'
+      ORACLE_HOST: '127.0.0.1'
+      ORACLE_PORT: '1521'
+      ORACLE_SERVICE_NAME: 'FREEPDB1'
+      ORACLE_DATABASE: 'FREEPDB1'
+      ORACLE_USERNAME: 'hyperf'
+      ORACLE_PASSWORD: 'hyperf_password'
+      ORACLE_CHARSET: 'AL32UTF8'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup PHP with pdo_oci
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php-version }}
+          extensions: pdo, pdo_oci
+          ini-values: memory_limit=1024M
+          coverage: none
+
+      - name: Verify PHP & pdo_oci
+        run: |
+          php -v
+          php -m | grep -i oci
+          composer -V
+
+      - name: Install Dependencies
+        run: |
+          php .github/workflows/add_composer_stability.php
+          composer require hyperf/database:3.2.*
+          composer update -o
+          composer info
+
+      - name: Run Oracle Integration Tests
+        run: composer test:integration

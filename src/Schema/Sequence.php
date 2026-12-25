@@ -4,64 +4,42 @@ declare(strict_types=1);
 
 namespace Hyperf\Database\Oracle\Schema;
 
-use Hyperf\Database\ConnectionInterface;
+use Hyperf\Database\Connection;
 
 class Sequence
 {
-    /**
-     * @var ConnectionInterface
-     */
-    protected ConnectionInterface $connection;
+    protected Connection $connection;
 
-    /**
-     * Method constructor.
-     *
-     * @param ConnectionInterface $connection
-     *
-     * @return void
-     */
-    public function __construct(ConnectionInterface $connection)
+    public function __construct(Connection $connection)
     {
         $this->connection = $connection;
     }
 
     /**
-     * Function to create oracle sequence.
+     * Create an Oracle sequence.
      *
-     * @param string $name
-     * @param int $start
-     * @param bool $nocache
-     * @param int $min
-     * @param bool $max
-     * @param int $increment
-     *
-     * @return bool
+     * @param null|string $name
+     * @param bool|int $max
      */
-    public function create($name, $start = 1, $nocache = false, $min = 1, $max = false, $increment = 1)
+    public function create($name, int $start = 1, bool $nocache = false, int $min = 1, bool|int $max = false, int $increment = 1): bool
     {
         if (! $name) {
             return false;
         }
 
         $name = $this->wrap($name);
+        $nocacheSql = $nocache ? 'nocache' : '';
+        $maxSql = $max ? " maxvalue {$max}" : '';
 
-        $nocache = $nocache ? 'nocache' : '';
+        $sequenceStmt = "create sequence {$name} minvalue {$min} {$maxSql} start with {$start} increment by {$increment} {$nocacheSql}";
 
-        $max = $max ? " maxvalue {$max}" : '';
-
-        $sequence_stmt = "create sequence {$name} minvalue {$min} {$max} start with {$start} increment by {$increment} {$nocache}";
-
-        return $this->connection->statement($sequence_stmt);
+        return $this->connection->statement($sequenceStmt);
     }
 
     /**
      * Wrap sequence name with schema prefix.
-     *
-     * @param string $name
-     *
-     * @return string
      */
-    public function wrap($name)
+    public function wrap(string $name): string
     {
         if ($this->connection->getConfig('prefix_schema')) {
             return $this->connection->getConfig('prefix_schema') . '.' . $name;
@@ -71,13 +49,11 @@ class Sequence
     }
 
     /**
-     * Function to safely drop sequence db object.
+     * Safely drop sequence db object.
      *
-     * @param string $name
-     *
-     * @return bool
+     * @param null|string $name
      */
-    public function drop($name)
+    public function drop($name): bool
     {
         if (! $name || ! $this->exists($name)) {
             return false;
@@ -98,13 +74,11 @@ class Sequence
     }
 
     /**
-     * Function to check if sequence exists.
+     * Check if sequence exists.
      *
-     * @param string $name
-     *
-     * @return bool
+     * @param null|string $name
      */
-    public function exists($name)
+    public function exists($name): bool
     {
         if (! $name) {
             return false;
@@ -112,7 +86,7 @@ class Sequence
 
         $name = $this->wrap($name);
 
-        return $this->connection->selectOne(
+        return (bool) $this->connection->selectOne(
             "select * from all_sequences where sequence_name=upper('{$name}') and sequence_owner=upper(user)"
         );
     }
@@ -120,48 +94,44 @@ class Sequence
     /**
      * Get sequence next value.
      *
-     * @param string $name
-     *
-     * @return int
+     * @param null|string $name
      */
-    public function nextValue($name)
+    public function nextValue($name): int
     {
         if (! $name) {
             return 0;
         }
 
         $name = $this->wrap($name);
+        $result = $this->connection->selectOne("SELECT {$name}.NEXTVAL as \"id\" FROM DUAL");
 
-        return $this->connection->selectOne("SELECT $name.NEXTVAL as \"id\" FROM DUAL")->id;
+        return (int) ($result->id ?? 0);
     }
 
     /**
-     * Same function as lastInsertId. added for clarity with oracle sql statement.
+     * Same function as lastInsertId, added for clarity with Oracle SQL statement.
      *
-     * @param string $name
-     *
-     * @return int
+     * @param null|string $name
      */
-    public function currentValue($name)
+    public function currentValue($name): int
     {
         return $this->lastInsertId($name);
     }
 
     /**
-     * Function to get oracle sequence last inserted id.
+     * Get Oracle sequence last inserted id.
      *
-     * @param string $name
-     *
-     * @return int
+     * @param null|string $name
      */
-    public function lastInsertId($name)
+    public function lastInsertId($name): int
     {
         if (! $name || ! $this->exists($name)) {
             return 0;
         }
 
         $name = $this->wrap($name);
+        $result = $this->connection->selectOne("select {$name}.currval as \"id\" from dual");
 
-        return $this->connection->selectOne("select {$name}.currval as \"id\" from dual")->id;
+        return (int) ($result->id ?? 0);
     }
 }

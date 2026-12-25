@@ -4,32 +4,20 @@ declare(strict_types=1);
 
 namespace Hyperf\Database\Oracle\Schema;
 
-use Hyperf\Database\ConnectionInterface;
+use Hyperf\Database\Connection;
+use Hyperf\Database\Oracle\Schema\Grammars\OracleGrammar;
 use Hyperf\Database\Schema\Blueprint;
+use Hyperf\Support\Fluent;
 
 class OracleAutoIncrementHelper
 {
-    /**
-     * @var ConnectionInterface
-     */
-    protected ConnectionInterface $connection;
+    protected Connection $connection;
 
-    /**
-     * @var Trigger
-     */
     protected Trigger $trigger;
 
-    /**
-     * @var Sequence
-     */
     protected Sequence $sequence;
 
-    /**
-     * Method constructor.
-     *
-     * @param ConnectionInterface $connection
-     */
-    public function __construct(ConnectionInterface $connection)
+    public function __construct(Connection $connection)
     {
         $this->connection = $connection;
         $this->sequence = new Sequence($connection);
@@ -38,25 +26,20 @@ class OracleAutoIncrementHelper
 
     /**
      * Create sequence and trigger for autoIncrement support.
-     *
-     * @param \Hyperf\Database\Schema\Blueprint $blueprint
-     * @param string $table
-     *
-     * @return null
      */
-    public function createAutoIncrementObjects(Blueprint $blueprint, $table): void
+    public function createAutoIncrementObjects(Blueprint $blueprint, string $table): void
     {
         $column = $this->getQualifiedAutoIncrementColumn($blueprint);
 
         if (! is_null($column)) {
-            $col = $column->name;
-            $start = $column->start ?? $column->startingValue ?? 1;
-    
+            $col = (string) $column->name;
+            $start = (int) ($column->start ?? $column->startingValue ?? 1);
+
             $prefix = $this->connection->getTablePrefix();
-    
+
             $sequenceName = $this->createObjectName($prefix, $table, $col, 'seq');
-            $this->sequence->create($sequenceName, $start, $column->nocache);
-    
+            $this->sequence->create($sequenceName, $start, (bool) $column->nocache);
+
             $triggerName = $this->createObjectName($prefix, $table, $col, 'trg');
             $this->trigger->autoIncrement($prefix . $table, $col, $triggerName, $sequenceName);
         }
@@ -64,16 +47,10 @@ class OracleAutoIncrementHelper
 
     /**
      * Get qualified autoincrement column.
-     *
-     * @param Blueprint $blueprint
-     *
-     * @return \Hyperf\Support\Fluent|null
      */
-    public function getQualifiedAutoIncrementColumn(Blueprint $blueprint): \Hyperf\Support\Fluent|null
+    public function getQualifiedAutoIncrementColumn(Blueprint $blueprint): ?Fluent
     {
-        $columns = $blueprint->getColumns();
-
-        foreach ($columns as $column) {
+        foreach ($blueprint->getColumns() as $column) {
             if ($column->autoIncrement) {
                 return $column;
             }
@@ -84,17 +61,13 @@ class OracleAutoIncrementHelper
 
     /**
      * Drop sequence and triggers if exists, autoincrement objects.
-     *
-     * @param string $table
-     *
-     * @return void
      */
     public function dropAutoIncrementObjects(string $table): void
     {
         $prefix = $this->connection->getTablePrefix();
         $col = $this->getPrimaryKey($prefix . $table);
 
-        if (isset($col) && ! empty($col)) {
+        if ($col !== '') {
             $sequenceName = $this->createObjectName($prefix, $table, $col, 'seq');
             $this->sequence->drop($sequenceName);
 
@@ -105,14 +78,10 @@ class OracleAutoIncrementHelper
 
     /**
      * Get table's primary key.
-     *
-     * @param string $table
-     *
-     * @return string
      */
     public function getPrimaryKey(string $table): string
     {
-        if (! $table) {
+        if ($table === '') {
             return '';
         }
 
@@ -128,70 +97,51 @@ class OracleAutoIncrementHelper
         $data = $this->connection->selectOne($sql);
 
         if ($data) {
-            return $data->column_name;
+            $row = array_change_key_case((array) $data, CASE_LOWER);
+
+            return (string) ($row['column_name'] ?? '');
         }
 
         return '';
     }
 
-    /**
-     * Get sequence instance.
-     *
-     * @return Sequence
-     */
     public function getSequence(): Sequence
     {
         return $this->sequence;
     }
 
-    /**
-     * Set sequence instance.
-     *
-     * @param Sequence $sequence
-     *
-     * @return void
-     */
-    public function setSequence($sequence): void
+    public function setSequence(Sequence $sequence): void
     {
         $this->sequence = $sequence;
     }
 
-    /**
-     * Get trigger instance.
-     *
-     * @return Trigger
-     */
     public function getTrigger(): Trigger
     {
         return $this->trigger;
     }
 
-    /**
-     * Set the trigger instance.
-     *
-     * @param Trigger $trigger
-     *
-     * @return void
-     */
     public function setTrigger(Trigger $trigger): void
     {
         $this->trigger = $trigger;
     }
 
     /**
-     * Create an object name that limits to 30 or 128 chars depending on the server version.
-     *
-     * @param string $prefix
-     * @param string $table
-     * @param string $col
-     * @param string $type
-     *
-     * @return string
+     * Create an object name that limits to 30 or 128 chars depending on the server version,
+     * preserving the type suffix (e.g. _seq / _trg).
      */
     private function createObjectName(string $prefix, string $table, string $col, string $type): string
     {
-        $maxLength = $this->connection->getSchemaGrammar()->getMaxLength();
+        $grammar = $this->connection->getSchemaGrammar();
+        $maxLength = $grammar instanceof OracleGrammar ? $grammar->getMaxLength() : 30;
 
-        return substr($prefix . $table . '_' . $col . '_' . $type, 0, $maxLength);
+        $suffix = '_' . $type;
+        $base = $prefix . $table . '_' . $col;
+        $full = $base . $suffix;
+
+        if (strlen($full) <= $maxLength) {
+            return $full;
+        }
+
+        return substr($base, 0, max(1, $maxLength - strlen($suffix))) . $suffix;
     }
 }
